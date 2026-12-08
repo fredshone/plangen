@@ -1,0 +1,49 @@
+# AR transformer, labels by cross-attention on NTS 2024: Bayesian search on eval/score (20k-step runs).
+#   uv run --no-sync wandb sweep configs/sweeps/nts_ar_transformer.yaml
+#   uv run --no-sync wandb agent --count N <sweep id>
+name: nts_ar_transformer
+project: plangen
+method: bayes
+metric:
+  name: eval/score
+  goal: minimize
+command:
+  - uv
+  - run
+  - --no-sync
+  - plangen
+  - train
+  - --config
+  - configs/nts_ar.yaml
+  - ${args}
+parameters:
+  trainer.max_steps:
+    value: 20000
+  trainer.enable_progress_bar:
+    value: false
+  trainer.logger.init_args.log_model:
+    value: false
+  eval.every_n_steps:
+    value: 5000
+  model.init_args.model.d_model:
+    values: [64, 128, 192, 256]
+  model.init_args.model.n_layers:
+    values: [2, 4, 6]
+  model.init_args.model.n_heads:
+    values: [4, 8]
+  model.init_args.model.dropout:
+    distribution: "uniform"
+    min: 0.0
+    max: 0.25
+  model.init_args.model.label_layers:
+    values: [0, 1, 2]
+  model.init_args.model.numeric_embedding:
+    values: ["linear", "periodic"]
+  model.init_args.optim.lr:
+    distribution: "log_uniform_values"
+    min: 0.0002
+    max: 0.003
+  data.loader.train_batch_size:
+    values: [256, 512, 1024]
+  model.init_args.model.conditioning:
+    value: "cross"

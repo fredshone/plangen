@@ -1,0 +1,82 @@
+# plangen
+
+Generate synthetic daily activity plans for people with given attributes:
+sequences of activities (type, timing and optionally location) and the trips
+between them (mode, duration and distance).
+
+## Status
+
+- **Plans** (`plangen.data.loaders`): a plan table has one row per activity
+  with the trip that follows it (`pid, seq, act, zone, start, end, mode,
+  trip_duration, distance`). Trip tables (foundata's `trips.parquet`) are
+  converted on loading. People with no trips stay at home all day, and home
+  zones can be filled from an attribute (e.g. `hh_zone`). Attributes can be
+  filtered (e.g. `{year: [2024]}`).
+- **Encoding** (`plangen.encoding.plan`): one step per activity (act,
+  zone, mode, activity duration, distance, trip duration). Mode "none" ends
+  the plan. Durations go into minute bins and distances into log bins, and
+  models mask bins that would overrun the day, so every sampled plan lasts
+  exactly 24 hours.
+- **Models**, sharing the step heads in `plangen.models.steps`:
+  - `ar_transformer`: a causal transformer over steps, cross-attending to
+    label tokens;
+  - `cvae`: a conditional VAE with a conditional prior p(z | labels), a
+    transformer posterior and an LSTM decoder fed z and the labels at every
+    step.
+- **Evaluation** (`plangen.evaluation`): Jensen-Shannon divergences of trip
+  counts, activity and mode shares, sequences and time-of-day occupancy;
+  earth mover's distances (in standard deviations of the observed values) of
+  activity and trip durations, distances and speeds; plus the share of
+  plans breaking correctness rules (not starting and ending at home;
+  consecutive home, work or education; trip distances that cannot close a
+  tour; inconsistent times). During training, plans are also generated for
+  training people (`eval_train/*`: close to `eval/*` unless the model copies
+  its training plans), and observed training plans are scored against the
+  held-out ones (`baseline/*`: what real plans score).
+- **Outputs**: generated plans are written like the inputs: a `trips` table
+  and an `activity_schedules` table, in which each activity includes the trip
+  that reaches it. Zone classes are generated; location codes are left missing.
+- **Labels, data plumbing, training and serving**: as in actgen.
+
+Still to do: plan augmentation (`plangen.data.augment`).
+
+## Install
+
+plangen uses [uv](https://docs.astral.sh/uv/). The torch build is chosen by a
+dependency group: `cpu` (default) or `cuda`.
+
+```bash
+uv sync                                                    # development: CPU torch, training + serving + tests
+uv sync --no-default-groups --group cuda --extra train     # GPU training (CUDA 12.6 build)
+uv sync --no-default-groups --group cpu --extra serve      # inference / API only (no lightning or wandb)
+```
+
+## Usage
+
+```bash
+plangen train  --config configs/nts_ar.yaml     # or configs/nts_cvae.yaml
+plangen sample CKPT ATTRIBUTES OUT_DIR [--seed N]      # OUT_DIR/trips + activity_schedules
+plangen eval   CKPT PLANS ATTRIBUTES [--train PLANS ATTRIBUTES] [--repeat N] [--out DIR]
+plangen export CKPT OUT_DIR
+PLANGEN_BUNDLE=OUT_DIR uvicorn plangen.serve:create_app --factory
+```
+
+## Adding a model
+
+A model is a subpackage of `plangen.models` with:
+
+- `network.py`: a `Sampler` (pure torch) whose `sample(labels)` returns named
+  output tensors for `PlanEncoder.decode`, and whose `kwargs` rebuild it;
+- `module.py`: a `PlanModel` (Lightning) taking `plan_spec` and `label_specs`
+  (linked from the datamodule) and implementing `loss` and `sampler`.
+
+Register the sampler in `plangen.models.SAMPLERS` so checkpoints and bundles
+load without the training stack, and select the model in the config with
+`model.class_path`.
+
+## Development
+
+```bash
+uv run pytest
+uv run ruff check && uv run ruff format --check && uv run mypy
+```

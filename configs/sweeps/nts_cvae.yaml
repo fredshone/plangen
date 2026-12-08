@@ -1,0 +1,55 @@
+# Conditional VAE on NTS 2024: Bayesian search on eval/score (20k-step runs).
+#   uv run --no-sync wandb sweep configs/sweeps/nts_cvae.yaml
+#   uv run --no-sync wandb agent --count N <sweep id>
+name: nts_cvae
+project: plangen
+method: bayes
+metric:
+  name: eval/score
+  goal: minimize
+command:
+  - uv
+  - run
+  - --no-sync
+  - plangen
+  - train
+  - --config
+  - configs/nts_cvae.yaml
+  - ${args}
+parameters:
+  trainer.max_steps:
+    value: 20000
+  trainer.enable_progress_bar:
+    value: false
+  trainer.logger.init_args.log_model:
+    value: false
+  eval.every_n_steps:
+    value: 5000
+  model.init_args.model.latent_dim:
+    values: [8, 16, 32, 64]
+  model.init_args.model.hidden_size:
+    values: [128, 256]
+  model.init_args.model.decoder_layers:
+    values: [1, 2, 3]
+  model.init_args.model.encoder_layers:
+    values: [1, 2]
+  model.init_args.model.dropout:
+    distribution: "uniform"
+    min: 0.0
+    max: 0.25
+  model.init_args.model.input_dropout:
+    distribution: "uniform"
+    min: 0.0
+    max: 0.5
+  model.init_args.loss.kld_weight:
+    distribution: "log_uniform_values"
+    min: 0.05
+    max: 1.0
+  model.init_args.loss.free_bits:
+    values: [0.0, 0.05, 0.2]
+  model.init_args.optim.lr:
+    distribution: "log_uniform_values"
+    min: 0.0002
+    max: 0.003
+  data.loader.train_batch_size:
+    values: [256, 512, 1024]

@@ -1,0 +1,69 @@
+# plangen train --config configs/example.yaml
+seed_everything: 12345
+
+trainer:
+  # the cosine LR schedule anneals over this horizon (max_steps if set)
+  max_epochs: 200
+  gradient_clip_val: 100
+  # logger (WandbLogger, project "plangen", checkpoints logged as artifacts)
+  # defaults in plangen.cli
+
+checkpoint:
+  every_n_train_steps: 1000
+  save_last: true
+
+# evaluation of data.eval_size validation people: logged as eval/<domain> and
+# eval/score (lower is better) at the end of training, and every N steps
+eval:
+  every_n_steps: null
+  objective: mean  # or a single domain
+  split_on: null
+  save_best: true  # keep the best as checkpoints/best-eval.ckpt
+
+# arguments of the default model, plangen.models.template.module.Template (a
+# stub that cannot sample); choose a real model with `class_path: ...` plus
+# its `init_args: {...}`, as in configs/nts_ar.yaml and configs/nts_cvae.yaml
+model:
+  hidden_size: 64
+  optim:
+    lr: 0.001
+    weight_decay: 0.01
+    scheduler: cosine
+    warmup_steps: 1000
+    min_lr_ratio: 0.01
+
+data:
+  # a plan table or a trip table (see plangen.data.loaders.load_plans)
+  plans_path: ~/Data/plans.parquet
+  attributes_path: ~/Data/attributes.parquet
+  labels:
+    # a list of columns (types inferred: numbers continuous, ordered pandas
+    # categoricals ordinal, others categorical), or a mapping of column to type
+    # (categorical, ordinal, numeric) or options, e.g.
+    #   age: {type: numeric, unknown: true}       # missing -> learned unknown
+    #   hh_income: {type: ordinal, order: [low, mid, high], unknown: [unknown]}
+    labels: [age, sex, employment]
+    dropout: 0.0
+    # per-person loss weights by joint label combination: unit, inverse,
+    # tempered (1 / n^tempered_power), effective or inverse_first
+    joint_weighting: inverse
+  # which people: filters on attributes, people without plans, home zones
+  people:
+    filters: null  # e.g. {year: [2024]}
+    stay_home: true
+    home_zone: null  # e.g. hh_zone
+  # the E1 plan encoding (see plangen.config.PlanEncoderConfig)
+  plans:
+    max_length: 24
+    day: 1440
+  loader:
+    train_batch_size: 1024
+    val_batch_size: 8192
+    sampling: weighted
+    val_split: 0.01
+    strata: [source]
+    max_stratum_fraction: 0.5
+    warn_stratum_fraction: 0.1
+    on_device: true
+  eval_size: 5000
+  cache_dir: ~/.cache/plangen

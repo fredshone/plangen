@@ -1,0 +1,85 @@
+# plangen train --config configs/ktdb_ar.yaml
+# The autoregressive transformer (plangen.models.ar_transformer) on KTDB 2021
+# plans, E1 encoding (see plangen.encoding.plan).
+seed_everything: 12345
+
+trainer:
+  max_steps: 50000
+  gradient_clip_val: 100
+
+checkpoint:
+  every_n_train_steps: 1000
+  save_last: true
+
+eval:
+  every_n_steps: 5000
+  objective: mean
+  split_on: null
+  save_best: true
+
+# causal decoder over plan steps, cross-attending to one token per label; each
+# step's fields drawn in turn (act, zone, mode, activity duration, distance,
+# trip duration), durations masked to the rest of the day
+model:
+  class_path: plangen.models.ar_transformer.module.ARTransformer
+  init_args:
+    model:
+      d_model: 128
+      n_layers: 4
+      n_heads: 4
+      ff_mult: 4
+      dropout: 0.1
+      label_layers: 1
+      temperature: 1.0
+    loss:
+      act: 1.0
+      zone: 1.0
+      mode: 1.0
+      act_duration: 1.0
+      distance: 1.0
+      trip_duration: 1.0
+    optim:
+      lr: 0.0005
+      weight_decay: 0.01
+      scheduler: cosine
+      warmup_steps: 1000
+      min_lr_ratio: 0.01
+
+data:
+  # KTDB 2021 (Korea; a weekday survey, mostly Thursdays, Oct-Dec 2021). Trip
+  # zones are ~99.8% known. Distances are not reported: foundata derives them
+  # from zone centroids (x circuity), or duration x mode speed within a zone
+  plans_path: ~/Projects/foundata/output/ktdb/trips.parquet
+  attributes_path: ~/Projects/foundata/output/ktdb/binned_attributes.parquet
+  people:
+    filters: {year: [2021]}
+    stay_home: true  # people with no trips stay home all day (~19% in 2021)
+    home_zone: hh_zone  # only fills unknown home zones (home ozone = hh_zone)
+  labels:
+    # attributes known for KTDB (ownership, disability, education, race and
+    # relationship are all unknown; day is nearly always Thursday)
+    labels: [
+      age, sex, employment, occupation, hh_income, dwelling, has_licence,
+      hh_size, hh_children, vehicles, hh_zone,
+    ]
+    joint_weighting: tempered
+  plans:
+    max_length: 16  # 2021 max is 13 activities
+    day: 1440
+    # reported times are all on 5-minute marks: bin edges on them, so "edge"
+    # sampling reproduces them
+    act_bins: [[5, 1440]]
+    trip_bins: [[4, 5], [5, 180], [15, 720]]
+    distance_bins: 64
+    min_distance: 0.05
+    max_distance: 200
+    time_sampling: edge
+  loader:
+    train_batch_size: 512
+    val_batch_size: 8192
+    sampling: weighted
+    val_split: 0.05
+    strata: []
+    on_device: true
+  eval_size: 5000
+  cache_dir: ~/.cache/plangen

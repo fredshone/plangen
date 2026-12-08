@@ -1,0 +1,106 @@
+[project]
+name = "plangen"
+version = "0.1.0"
+description = "Conditional generation of human activity plans: activities and the trips between them"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Fred Shone", email = "fredjshone@gmail.com" }]
+requires-python = ">=3.12"
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+]
+# core: needed by everything, including the CPU-only inference path
+dependencies = ["torch>=2.5", "numpy>=1.26", "pandas>=2.2", "pyarrow>=17"]
+
+[project.optional-dependencies]
+train = [
+    "lightning>=2.5",
+    "jsonargparse[signatures]>=4.32",
+    "wandb>=0.19",
+]
+serve = ["fastapi>=0.115", "uvicorn>=0.32", "pydantic>=2.9"]
+
+[dependency-groups]
+# torch build selectors (mutually exclusive). `cpu` is a default group so local
+# dev and CI never pull CUDA wheels; GPU training swaps it for `cuda`
+# (cu126: has current torch and the widest driver support).
+#   GPU training:  uv sync --no-default-groups --group cuda --extra train
+#   GPU dev:       uv sync --no-default-groups --group cuda --group dev
+# A plain `uv run` re-syncs the default (cpu) groups; after a cuda sync use
+# `uv run --no-sync ...` or set UV_NO_SYNC=1.
+#   CPU serving:   uv sync --no-default-groups --group cpu --extra serve
+cpu = ["torch>=2.5"]
+cuda = ["torch>=2.5"]
+dev = [
+    "plangen[train,serve]",
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "httpx>=0.27",
+    "ruff>=0.8",
+    "mypy>=1.13",
+    "pandas-stubs>=2.2",
+    "pre-commit>=4.0",
+]
+
+[project.scripts]
+plangen = "plangen.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/plangen"]
+
+# ---------------------------------------------------------------- uv / torch
+
+[tool.uv]
+default-groups = ["cpu", "dev"]
+conflicts = [
+    [{ group = "cpu" }, { group = "cuda" }],
+]
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cpu", group = "cpu" },
+    # no CUDA wheels for macOS: fall back to PyPI torch there (uses MPS)
+    { index = "pytorch-cu126", group = "cuda", marker = "sys_platform != 'darwin'" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
+explicit = true
+
+# ---------------------------------------------------------------- tooling
+
+[tool.ruff]
+line-length = 88
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["F401"]
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = ["slow: longer-running tests (deselect with -m 'not slow')"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["src", "tests"]
+ignore_missing_imports = true
+check_untyped_defs = true
+warn_unused_ignores = true
