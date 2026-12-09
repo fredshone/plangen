@@ -348,6 +348,20 @@ def test_reference_sample_and_baseline(
     assert set(baseline) == {f"baseline/{d}" for d in DOMAINS} | {"baseline/score"}
     assert 0 < baseline["baseline/score"] < 1
     assert baseline["baseline/invalid"] == 0
+    # by attribute too: the objective, and further from the target than the
+    # population score at these sizes
+    callback = EvalCallback(split_on=["gender", "hh_zone"])
+    both = callback._score(
+        (data.eval_plans, data.eval_attributes),
+        (data.reference_plans, data.reference_attributes),
+        "baseline",
+        sliced=True,
+    )
+    assert set(both) == set(baseline) | {
+        f"baseline_sliced/{d}" for d in [*DOMAINS, "score"]
+    }
+    assert both["baseline_sliced/score"] > both["baseline/score"]
+    assert callback.objective_key == "eval_sliced/score"
 
 
 def test_early_stopping_on_smoothed_score() -> None:
@@ -551,6 +565,7 @@ def test_train_sample_export(
             "--data.loader.val_split=0.1",
             "--data.loader.strata=[]",
             "--data.eval_size=50",
+            "--eval.split_on=[gender]",
             "--trainer.max_steps=3",
             "--trainer.accelerator=cpu",
             "--trainer.logger=false",

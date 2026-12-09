@@ -39,9 +39,15 @@ between them (mode, duration and distance).
   by sample size (two real samples of 1,000 people score 0.038, of 11,000
   0.013), so every comparison is between equal-sized samples: give validation
   and test the same split size, and generate one plan per person. During
-  training, validation `eval/score` picks `best-eval.ckpt`, stops training
+  training, the validation score picks `best-eval.ckpt`, stops training
   early (`eval.patience`, on a moving average, `eval.smoothing`, as one
-  evaluation is noisy) and is the sweep objective (`eval/best_score`).
+  evaluation is noisy) and is the sweep objective (`eval/best_score`). With
+  `eval.split_on` (the labels, in the NTS and KTDB configs) that is the
+  sliced score, `eval_sliced/score`: distances within each category of each
+  label, averaged, which rewards using the labels (a model ignoring them
+  can match real plans on the population score). The non-learned baseline
+  to beat is recursive hot-deck matching (`plangen eval rhdm`), which copies
+  real plans of matched people and sits at the real-data floor.
   Validation loss is not used: it bottoms out after a few thousand steps,
   long before generated plans stop improving. Test people are kept for the
   final `plangen eval` only: the data cache holds them and their reference

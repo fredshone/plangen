@@ -24,7 +24,7 @@ parameters:
   trainer.logger.init_args.log_model:
     value: false
   eval.every_n_steps:
-    value: 1000
+    value: 2500
   model.init_args.model.latent_dim:
     values: [8, 16, 32, 64]
   model.init_args.model.hidden_size:

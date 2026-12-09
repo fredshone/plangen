@@ -29,6 +29,7 @@ class EvalCallback(Callback):
         patience: int | None = None,
         min_delta: float = 0.0,
         smoothing: float = 0.0,
+        split_train: bool = False,
     ) -> None:
         """Evaluate generated plans against the datamodule's fixed validation
         subset with `plangen.evaluation.compare`, and log `eval/<domain>`
@@ -45,12 +46,24 @@ class EvalCallback(Callback):
         model that reproduces training plans rather than generalising scores
         clearly better here than on `eval/`.
 
+        With `split_on`, the validation and baseline plans are also scored
+        within each category of those attributes (`eval_sliced/`,
+        `baseline_sliced/`; see `compare`), which rewards using the
+        attributes: a model that ignores them can score as well as real plans
+        on the population (`eval/`). The sliced score is then the objective:
+        it picks `best-eval.ckpt`, stops early and is `eval/best_score`. It
+        costs about 8 s per evaluation for 11,000 people and the 12 NTS
+        labels (on CPU), so evaluate less often.
+
         Args:
             every_n_steps (int, optional): Also evaluate every N training steps
                 (needed for sweep early termination); always at the end of training.
             objective (str): `eval/score`: "mean" of the domain distances, or a
                 single domain name (e.g. "timing").
-            split_on (list[str], optional): Attribute columns to split evaluation by.
+            split_on (list[str], optional): Attribute columns to also score
+                within the categories of (the objective when given).
+            split_train (bool): Also score `eval_train/` within categories
+                (`eval_train_sliced/`; doubles the sliced cost).
             seed (int): Sampling seed, fixed so evaluations are comparable.
             batch_size (int): Sampling batch size.
             save_best (bool): Save the checkpoint with the lowest (smoothed)
@@ -73,6 +86,7 @@ class EvalCallback(Callback):
         self.every_n_steps = every_n_steps
         self.objective = objective
         self.split_on = split_on
+        self.split_train = split_train
         self.seed = seed
         self.batch_size = batch_size
         self.save_best = save_best
@@ -138,20 +152,26 @@ class EvalCallback(Callback):
         except NotImplementedError:  # the template model does not sample
             logger.warning(f"{type(pl_module).__name__} cannot sample: skipping eval")
             return
-        metrics = self._score(held_out, (synthetic, held_out[1]), "eval")
+        sliced = bool(self.split_on)
+        metrics = self._score(held_out, (synthetic, held_out[1]), "eval", sliced)
         if not reference[1].empty:
             # the same for training people: close to eval/ unless the model
             # reproduces its training plans rather than generalising
             trained = sample(reference[1], self.seed + 1)
-            metrics |= self._score(reference, (trained, reference[1]), "eval_train")
+            metrics |= self._score(
+                reference,
+                (trained, reference[1]),
+                "eval_train",
+                sliced and self.split_train,
+            )
         if self.baseline is None:
             self.baseline = (
-                self._score(held_out, reference, "baseline")
+                self._score(held_out, reference, "baseline", sliced)
                 if not reference[1].empty
                 else {}
             )
             logger.info(f"observed baseline: {self.baseline}")
-        improved = self.track(metrics["eval/score"])
+        improved = self.track(metrics[self.objective_key])
         assert self.smooth is not None
         # eval/best_score: the sweep objective, the score of best-eval.ckpt
         metrics |= {
@@ -164,8 +184,9 @@ class EvalCallback(Callback):
             )
         self.last_metrics = metrics
         summary = {k: round(v, 4) for k, v in metrics.items() if "score" in k}
-        if self.baseline:
-            summary["baseline/score"] = round(self.baseline["baseline/score"], 4)
+        for key in ("baseline/score", "baseline_sliced/score"):
+            if key in (self.baseline or {}):
+                summary[key] = round(self.baseline[key], 4)
         logger.info(
             f"eval at step {trainer.global_step} "
             f"({time.perf_counter() - started:.1f}s): {metrics} ({summary})"
@@ -174,7 +195,7 @@ class EvalCallback(Callback):
             self._save_best(trainer)
         if self.should_stop:
             logger.info(
-                f"early stopping at step {trainer.global_step}: no eval/score "
+                f"early stopping at step {trainer.global_step}: no {self.objective_key} "
                 f"improvement in {self.wait} evaluations "
                 f"(best {self.best_score:.4f})"
             )
@@ -202,25 +223,36 @@ class EvalCallback(Callback):
     def should_stop(self) -> bool:
         return self.patience is not None and self.wait >= self.patience
 
+    @property
+    def objective_key(self) -> str:
+        """The metric selected on: the sliced score when splitting."""
+        return "eval_sliced/score" if self.split_on else "eval/score"
+
     def _score(
         self,
         target: tuple[pd.DataFrame, pd.DataFrame],
         candidate: tuple[pd.DataFrame, pd.DataFrame],
         prefix: str,
+        sliced: bool = False,
     ) -> dict[str, float]:
         """`<prefix>/<domain>` distances of the candidate (plans, attributes)
-        from the target's, plus `<prefix>/score` (see `score`)."""
-        domains = compare(
-            target[0],
-            candidate[0],
-            target_attributes=target[1] if self.split_on else None,
-            synthetic_attributes=candidate[1] if self.split_on else None,
-            split_on=self.split_on,
-        )
-        return {
-            **{f"{prefix}/{domain}": float(v) for domain, v in domains.items()},
-            f"{prefix}/score": score(domains, self.objective),
-        }
+        from the target's over the population, plus `<prefix>/score` (see
+        `score`); with `sliced`, also within the categories of `split_on`
+        (`<prefix>_sliced/...`)."""
+        out: dict[str, float] = {}
+        for name, split_on in [(prefix, None)] + (
+            [(f"{prefix}_sliced", self.split_on)] if sliced else []
+        ):
+            domains = compare(
+                target[0],
+                candidate[0],
+                target_attributes=target[1] if split_on else None,
+                synthetic_attributes=candidate[1] if split_on else None,
+                split_on=split_on,
+            )
+            out |= {f"{name}/{domain}": float(v) for domain, v in domains.items()}
+            out[f"{name}/score"] = score(domains, self.objective)
+        return out
 
     def _save_best(self, trainer: Trainer) -> None:
         checkpoint = trainer.checkpoint_callback
@@ -229,4 +261,4 @@ class EvalCallback(Callback):
             return
         path = Path(dirpath) / "best-eval.ckpt"
         trainer.save_checkpoint(path)
-        logger.info(f"best eval/score {self.best_score:.4f}: saved {path}")
+        logger.info(f"best {self.objective_key} {self.best_score:.4f}: saved {path}")

@@ -12,14 +12,18 @@ checkpoint:
   save_last: true
 
 eval:
-  every_n_steps: 1000
+  # scored within each category of the labels too (the objective: it rewards
+  # using them), which costs ~8 s per evaluation on CPU, so every 2500 steps
+  # with a short patience and light smoothing (simulated to pick as good a
+  # checkpoint as every 1000 steps, at a third of the cost)
+  every_n_steps: 2500
   objective: mean
-  split_on: null
+  split_on: [age, sex, employment, occupation, hh_income, dwelling, has_licence, hh_size, hh_children, vehicles, hh_zone]
   save_best: true
-  # early stopping on the smoothed validation eval/score; the test people
+  # early stopping on the smoothed validation score; the test people
   # (data.loader.test_split) are kept for the final evaluation only
-  smoothing: 0.7
-  patience: 10
+  smoothing: 0.3
+  patience: 3
 
 # conditional VAE: conditional prior p(z | labels), transformer posterior
 # q(z | plan, labels), LSTM decoder fed z and the labels at every step, with
