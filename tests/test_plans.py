@@ -605,6 +605,40 @@ def test_train_sample_export(
     schedules = pd.read_csv(tmp_path / "report" / "train" / "activity_schedules.csv")
     assert schedules["pid"].nunique() == 200
 
+    # the recursive hot-deck baseline, scored the same way, also by attribute
+    main(
+        [
+            "eval",
+            "rhdm",
+            str(tmp_path / "observed.csv"),
+            str(tmp_path / "held_out.csv"),
+            "--train",
+            str(tmp_path / "observed.csv"),
+            str(tmp_path / "train.csv"),
+            "--split-on",
+            "gender",
+            "employment",
+            "--min-donors=3",
+            f"--out={tmp_path / 'rhdm'}",
+            "--format=csv",
+        ]
+    )
+    for name in ("summary", "summary_sliced"):
+        table = pd.read_csv(tmp_path / "rhdm" / f"{name}.csv", index_col="domain")
+        assert list(table.columns) == ["held_out", "train", "baseline"]
+        assert table.loc["invalid"].eq(0).all()
+    copied = pd.read_csv(tmp_path / "rhdm" / "held_out" / "activity_schedules.csv")
+    assert copied["pid"].nunique() == 100
+    main(
+        [
+            "rank-attributes",
+            str(tmp_path / "observed.csv"),
+            str(tmp_path / "train.csv"),
+            "gender",
+            "employment",
+        ]
+    )
+
     bundle = export_bundle(ckpt, tmp_path / "bundle")
     predictor = Predictor.load(bundle)
     assert predictor.vocabularies["act"] == sorted(["home", *ACTS])
