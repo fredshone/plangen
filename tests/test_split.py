@@ -124,3 +124,6 @@ def test_matched_sample_matches_strata_from_the_pool(caplog) -> None:
         short = matched_sample(strata, pool, like, np.random.default_rng(0))
     assert "short" in caplog.text
     assert (np.array(strata.names)[strata.codes[short]] == "source=tus").sum() == 2
+    # and the rest are filled at random from the pool, keeping the size
+    assert len(np.unique(short)) == len(short) == len(like)
+    assert set(short) <= set(pool)

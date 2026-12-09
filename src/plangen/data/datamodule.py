@@ -30,7 +30,7 @@ from plangen.encoding import PlanEncoder, TableEncoder
 logger = logging.getLogger(__name__)
 
 # bump when the encoded data or the cache layout changes
-CACHE_VERSION = 5
+CACHE_VERSION = 6
 
 
 def effective_sample_size(weights: Tensor) -> float:
@@ -233,14 +233,19 @@ class PlanDataModule(DataModule):
             )
         # observed training people in the same strata proportions: the baseline
         # a perfect model would reach (sampling noise, not model error)
+        reference_strata = (
+            strata
+            if loader.reference_strata is None
+            else make_strata(attributes, loader.reference_strata)
+        )
         reference_rows = matched_sample(
-            strata,
+            reference_strata,
             train_indices.numpy(),
             eval_rows,
             np.random.default_rng([loader.split_seed, 1]),
         )
         test_reference_rows = matched_sample(
-            strata,
+            reference_strata,
             train_indices.numpy(),
             test_rows,
             np.random.default_rng([loader.split_seed, 2]),
@@ -338,6 +343,7 @@ def cache_key(
             loader.test_split,
             loader.split_seed,
             loader.strata,
+            loader.reference_strata,
         ],
         "eval_size": eval_size,
         "people": asdict(people or PlanDataConfig()),

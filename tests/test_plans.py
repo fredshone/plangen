@@ -298,7 +298,12 @@ def test_reference_sample_and_baseline(
         attributes_path=tmp_path / "attributes.csv",
         labels=LabelEncoderConfig(labels=["gender", "age"]),
         plans=PlanEncoderConfig(max_length=8),
-        loader=LoaderConfig(val_split=0.1, test_split=0.1, strata=["gender"]),
+        loader=LoaderConfig(
+            val_split=0.1,
+            test_split=0.1,
+            strata=["gender"],
+            reference_strata=["gender", "hh_zone"],
+        ),
         eval_size=60,
         cache_dir=tmp_path / "cache",
     )
@@ -309,10 +314,15 @@ def test_reference_sample_and_baseline(
     # as many training people as evaluation people, matched by stratum
     assert len(reference_pids) == len(eval_pids) == 60
     assert reference_pids <= train_pids and not reference_pids & eval_pids
-    assert (
-        data.reference_attributes["gender"].value_counts().to_dict()
-        == data.eval_attributes["gender"].value_counts().to_dict()
-    )
+    # matched on the reference strata, not the split strata
+    for reference, target in [
+        (data.reference_attributes, data.eval_attributes),
+        (data.test_reference_attributes, data.test_attributes),
+    ]:
+        assert (
+            reference.value_counts(["gender", "hh_zone"]).to_dict()
+            == target.value_counts(["gender", "hh_zone"]).to_dict()
+        )
     assert set(data.reference_plans["pid"]) == reference_pids
     # as many test people, apart from validation and training, with a matched
     # training reference of their own
