@@ -1,6 +1,7 @@
 """Training callbacks."""
 
 import logging
+import time
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,9 @@ class EvalCallback(Callback):
         seed: int = 0,
         batch_size: int = 4096,
         save_best: bool = True,
+        patience: int | None = None,
+        min_delta: float = 0.0,
+        smoothing: float = 0.0,
     ) -> None:
         """Evaluate generated plans against the datamodule's fixed validation
         subset with `plangen.evaluation.compare`, and log `eval/<domain>`
@@ -49,9 +53,22 @@ class EvalCallback(Callback):
             split_on (list[str], optional): Attribute columns to split evaluation by.
             seed (int): Sampling seed, fixed so evaluations are comparable.
             batch_size (int): Sampling batch size.
-            save_best (bool): Save the checkpoint with the lowest `eval/score`
-                so far as `best-eval.ckpt`, next to the trainer's periodic
+            save_best (bool): Save the checkpoint with the lowest (smoothed)
+                `eval/score` so far as `best-eval.ckpt`, next to the trainer's periodic
                 checkpoints (skipped when checkpointing is off).
+            patience (int, optional): Early stopping: stop training after this
+                many evaluations in a row without `eval/score` improving on the
+                best by more than `min_delta` (needs `every_n_steps`). The
+                validation people this scores are not the test people, so the
+                final evaluation (on `test_plans`) stays unbiased.
+            min_delta (float): The smallest decrease that counts as improving.
+            smoothing (float): Select the best checkpoint and stop early on an
+                exponential moving average of `eval/score` (logged as
+                `eval/score_smooth`), with this weight on the previous average:
+                a single evaluation's score is noisy (a few thousand sampled
+                plans), so the raw minimum is often a lucky draw. 0: raw.
+                Validation loss is no substitute: it overfits long before
+                generated plans stop improving.
         """
         self.every_n_steps = every_n_steps
         self.objective = objective
@@ -59,16 +76,27 @@ class EvalCallback(Callback):
         self.seed = seed
         self.batch_size = batch_size
         self.save_best = save_best
+        self.patience = patience
+        self.min_delta = min_delta
+        self.wait = 0
+        self.smoothing = smoothing
+        self.smooth: float | None = None
         self.last_metrics: dict[str, float] = {}
         self.best_score = float("inf")
         self.baseline: dict[str, float] | None = None
         self._last_step = -1
 
     def state_dict(self) -> dict[str, Any]:
-        return {"best_score": self.best_score}
+        return {
+            "best_score": self.best_score,
+            "wait": self.wait,
+            "smooth": self.smooth,
+        }
 
     def load_state_dict(self, state_dict: dict[str, Any]) -> None:
         self.best_score = state_dict.get("best_score", float("inf"))
+        self.wait = state_dict.get("wait", 0)
+        self.smooth = state_dict.get("smooth")
 
     def on_train_batch_end(
         self, trainer: Trainer, pl_module: LightningModule, *args, **kwargs
@@ -91,6 +119,7 @@ class EvalCallback(Callback):
         if datamodule.eval_attributes.empty:
             return
         self._last_step = trainer.global_step
+        started = time.perf_counter()
 
         def sample(attributes: pd.DataFrame, seed: int) -> pd.DataFrame:
             return generate(
@@ -122,18 +151,56 @@ class EvalCallback(Callback):
                 else {}
             )
             logger.info(f"observed baseline: {self.baseline}")
+        improved = self.track(metrics["eval/score"])
+        assert self.smooth is not None
+        # eval/best_score: the sweep objective, the score of best-eval.ckpt
+        metrics |= {
+            "eval/score_smooth": self.smooth,
+            "eval/best_score": self.best_score,
+        }
         for lightning_logger in trainer.loggers:
             lightning_logger.log_metrics(
                 {**metrics, **self.baseline}, step=trainer.global_step
             )
         self.last_metrics = metrics
-        summary = {k: round(v, 4) for k, v in metrics.items() if k.endswith("score")}
+        summary = {k: round(v, 4) for k, v in metrics.items() if "score" in k}
         if self.baseline:
             summary["baseline/score"] = round(self.baseline["baseline/score"], 4)
-        logger.info(f"eval at step {trainer.global_step}: {metrics} ({summary})")
-        if metrics["eval/score"] < self.best_score:
-            self.best_score = metrics["eval/score"]
+        logger.info(
+            f"eval at step {trainer.global_step} "
+            f"({time.perf_counter() - started:.1f}s): {metrics} ({summary})"
+        )
+        if improved:
             self._save_best(trainer)
+        if self.should_stop:
+            logger.info(
+                f"early stopping at step {trainer.global_step}: no eval/score "
+                f"improvement in {self.wait} evaluations "
+                f"(best {self.best_score:.4f})"
+            )
+            trainer.should_stop = True
+
+    def track(self, score: float) -> bool:
+        """Update the smoothed score, the best and the evaluations waited
+        since it improved by `min_delta`; whether the best improved."""
+        smooth = (
+            score
+            if self.smooth is None
+            else self.smoothing * self.smooth + (1 - self.smoothing) * score
+        )
+        self.smooth = smooth
+        if smooth < self.best_score - self.min_delta:
+            self.wait = 0
+        else:
+            self.wait += 1
+        improved = smooth < self.best_score
+        if improved:
+            self.best_score = smooth
+        return improved
+
+    @property
+    def should_stop(self) -> bool:
+        return self.patience is not None and self.wait >= self.patience
 
     def _score(
         self,

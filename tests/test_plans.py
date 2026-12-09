@@ -298,7 +298,7 @@ def test_reference_sample_and_baseline(
         attributes_path=tmp_path / "attributes.csv",
         labels=LabelEncoderConfig(labels=["gender", "age"]),
         plans=PlanEncoderConfig(max_length=8),
-        loader=LoaderConfig(val_split=0.1, strata=["gender"]),
+        loader=LoaderConfig(val_split=0.1, test_split=0.1, strata=["gender"]),
         eval_size=60,
         cache_dir=tmp_path / "cache",
     )
@@ -314,9 +314,20 @@ def test_reference_sample_and_baseline(
         == data.eval_attributes["gender"].value_counts().to_dict()
     )
     assert set(data.reference_plans["pid"]) == reference_pids
+    # as many test people, apart from validation and training, with a matched
+    # training reference of their own
+    test_pids = set(data.test_attributes["pid"])
+    assert len(test_pids) == 60
+    assert set(data.test_plans["pid"]) == test_pids
+    assert not test_pids & (eval_pids | train_pids)
+    test_reference_pids = set(data.test_reference_attributes["pid"])
+    assert len(test_reference_pids) == len(test_pids)
+    assert test_reference_pids <= train_pids
+    assert set(data.test_reference_plans["pid"]) == test_reference_pids
     # the cache keeps them
     cached = PlanDataModule(**kwargs)  # type: ignore[arg-type]
     pd.testing.assert_frame_equal(cached.reference_plans, data.reference_plans)
+    pd.testing.assert_frame_equal(cached.test_plans, data.test_plans)
 
     callback = EvalCallback()
     baseline = callback._score(
@@ -327,6 +338,23 @@ def test_reference_sample_and_baseline(
     assert set(baseline) == {f"baseline/{d}" for d in DOMAINS} | {"baseline/score"}
     assert 0 < baseline["baseline/score"] < 1
     assert baseline["baseline/invalid"] == 0
+
+
+def test_early_stopping_on_smoothed_score() -> None:
+    callback = EvalCallback(patience=2, smoothing=0.5)
+    # a lucky low draw moves the smoothed score only halfway
+    assert callback.track(0.04) and callback.track(0.02)
+    assert callback.smooth == pytest.approx(0.03)
+    assert callback.track(0.025) and callback.track(0.02)
+    assert callback.best_score == pytest.approx(0.02375)
+    # stops after `patience` evaluations without improving
+    assert not callback.track(0.05) and not callback.should_stop
+    assert not callback.track(0.05) and callback.should_stop
+    assert callback.best_score == pytest.approx(0.02375)
+    # and resumes from its state
+    resumed = EvalCallback(patience=2, smoothing=0.5)
+    resumed.load_state_dict(callback.state_dict())
+    assert resumed.should_stop and resumed.smooth == callback.smooth
 
 
 def plan(pid: int, *steps: tuple) -> pd.DataFrame:

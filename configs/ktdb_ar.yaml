@@ -12,10 +12,14 @@ checkpoint:
   save_last: true
 
 eval:
-  every_n_steps: 5000
+  every_n_steps: 1000
   objective: mean
   split_on: null
   save_best: true
+  # early stopping on the smoothed validation eval/score; the test people
+  # (data.loader.test_split) are kept for the final evaluation only
+  smoothing: 0.7
+  patience: 10
 
 # causal decoder over plan steps, cross-attending to one token per label; each
 # step's fields drawn in turn (act, zone, mode, activity duration, distance,
@@ -78,8 +82,12 @@ data:
     train_batch_size: 512
     val_batch_size: 8192
     sampling: weighted
-    val_split: 0.05
+    # evaluation distances depend on sample size: validation, test and their
+    # matched training references are all the same size (every person of each)
+    val_split: 0.1
+    test_split: 0.1
+    warn_stratum_fraction: 0.25
     strata: []
     on_device: true
-  eval_size: 5000
+  eval_size: null
   cache_dir: ~/.cache/plangen

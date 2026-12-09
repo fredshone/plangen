@@ -33,6 +33,20 @@ between them (mode, duration and distance).
   training people (`eval_train/*`: close to `eval/*` unless the model copies
   its training plans), and observed training plans are scored against the
   held-out ones (`baseline/*`: what real plans score).
+- **Splits and early stopping**: validation (`data.loader.val_split`) and test
+  (`data.loader.test_split`) people are held out, each with a matched sample
+  of as many training people (the reference). Evaluation distances are biased
+  by sample size (two real samples of 1,000 people score 0.038, of 11,000
+  0.013), so every comparison is between equal-sized samples: give validation
+  and test the same split size, and generate one plan per person. During
+  training, validation `eval/score` picks `best-eval.ckpt`, stops training
+  early (`eval.patience`, on a moving average, `eval.smoothing`, as one
+  evaluation is noisy) and is the sweep objective (`eval/best_score`).
+  Validation loss is not used: it bottoms out after a few thousand steps,
+  long before generated plans stop improving. Test people are kept for the
+  final `plangen eval` only: the data cache holds them and their reference
+  as `test_plans`, `test_attributes`, `test_reference_plans` and
+  `test_reference_attributes` (`.parquet`).
 - **Outputs**: generated plans are written like the inputs: a `trips` table
   and an `activity_schedules` table, in which each activity includes the trip
   that reaches it. Zone classes are generated; location codes are left missing.

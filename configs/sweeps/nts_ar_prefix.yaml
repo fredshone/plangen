@@ -1,11 +1,11 @@
-# AR transformer, decoder-only with label prefix on NTS 2024: Bayesian search on eval/score (20k-step runs).
+# AR transformer, decoder-only with label prefix on NTS 2024: Bayesian search on eval/score (early-stopped runs, up to 50k steps).
 #   uv run --no-sync wandb sweep configs/sweeps/nts_ar_prefix.yaml
 #   uv run --no-sync wandb agent --count N <sweep id>
 name: nts_ar_prefix
 project: plangen
 method: bayes
 metric:
-  name: eval/score
+  name: eval/best_score
   goal: minimize
 command:
   - uv
@@ -18,13 +18,13 @@ command:
   - ${args}
 parameters:
   trainer.max_steps:
-    value: 20000
+    value: 50000
   trainer.enable_progress_bar:
     value: false
   trainer.logger.init_args.log_model:
     value: false
   eval.every_n_steps:
-    value: 5000
+    value: 1000
   model.init_args.model.d_model:
     values: [64, 128, 192, 256]
   model.init_args.model.n_layers:
