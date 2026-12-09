@@ -45,7 +45,8 @@ between them (mode, duration and distance).
   `eval.split_on` (the labels, in the NTS and KTDB configs) that is the
   sliced score, `eval_sliced/score`: distances within each category of each
   label, averaged, which rewards using the labels (a model ignoring them
-  can match real plans on the population score). The non-learned baseline
+  can match real plans on the population score; a label with one category is
+  skipped, as it would only repeat the population score). The non-learned baseline
   to beat is recursive hot-deck matching (`plangen eval rhdm`), which copies
   real plans of matched people and sits at the real-data floor.
   Validation loss is not used: it bottoms out after a few thousand steps,

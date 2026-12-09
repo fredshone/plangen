@@ -282,6 +282,24 @@ def test_compare(plans: pd.DataFrame, attributes: pd.DataFrame) -> None:
     assert different["invalid"] == 0
     split = compare(plans, plans, attributes, attributes, split_on=["gender"])
     assert (split.drop(list(CORRECTNESS)) == 0).all()
+    # a group the synthetic people lack scores as missing, not an error
+    lacking = attributes[attributes["gender"] != attributes["gender"].iloc[0]]
+    lacking_plans = plans[plans["pid"].isin(lacking["pid"])]
+    split = compare(plans, lacking_plans, attributes, lacking, split_on=["gender"])
+    assert split["trips"] > 0
+    # a column with one group is skipped rather than repeating the unsplit score
+    single = attributes.assign(country="uk")
+    unsplit = compare(plans, lacking_plans)
+    assert compare(
+        plans, lacking_plans, single, lacking.assign(country="uk"), ["country"]
+    ).equals(unsplit)
+    assert compare(
+        plans,
+        lacking_plans,
+        single,
+        lacking.assign(country="uk"),
+        ["gender", "country"],
+    ).equals(split)
     broken = plans.copy()
     broken.loc[broken.index[0], "end"] += 5
     assert compare(plans, broken)["invalid"] > 0

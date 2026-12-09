@@ -24,7 +24,7 @@ parameters:
   trainer.logger.init_args.log_model:
     value: false
   eval.every_n_steps:
-    value: 2500
+    value: 1000
   model.init_args.model.d_model:
     values: [64, 128, 192, 256]
   model.init_args.model.n_layers:

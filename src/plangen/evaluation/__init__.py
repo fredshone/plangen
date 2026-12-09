@@ -34,10 +34,13 @@ type's scale is the target's standard deviation for that type, or over all
 types where that is 0; a type the synthetic plans never have scores 1.
 """
 
+import logging
 from collections.abc import Callable
 
 import numpy as np
 import pandas as pd
+
+logger = logging.getLogger(__name__)
 
 DAY = 1440
 HOME = "home"
@@ -63,6 +66,8 @@ CORRECTNESS = ("not_home_based", "consecutive", "spatial", "invalid")
 # continuous values below these are pooled at them before taking logs
 MIN_DISTANCE = 0.1  # km
 MIN_SPEED = 0.5  # km/h
+# split_on columns already warned about having a single group
+_WARNED_SINGLE: set[str] = set()
 
 
 def compare(
@@ -81,7 +86,8 @@ def compare(
             attributes, to evaluate by group with `split_on`.
         split_on (list[str], optional): Attribute columns to split by: each
             domain is then the mean over columns of the target-weighted mean
-            over that column's groups.
+            over that column's groups. A column with one group in the target
+            (which would only repeat the unsplit score) is skipped.
 
     Returns:
         pd.Series: one distance per domain (lower is better).
@@ -90,8 +96,14 @@ def compare(
         return domains(target, synthetic)
     if target_attributes is None or synthetic_attributes is None:
         raise ValueError("split_on needs target and synthetic attributes")
+    useful = [c for c in split_on if target_attributes[c].nunique() > 1]
+    for column in sorted(set(split_on) - set(useful) - _WARNED_SINGLE):
+        logger.warning(f"not splitting on {column!r}: the target has one group")
+        _WARNED_SINGLE.add(column)
+    if not useful:
+        return domains(target, synthetic)
     per_column = []
-    for column in split_on:
+    for column in useful:
         scores, weights = [], []
         for value, people in target_attributes.groupby(column, observed=True):
             others = synthetic_attributes.loc[
@@ -239,7 +251,7 @@ def occupancy(plans: pd.DataFrame, states: list[str]) -> np.ndarray:
     """People in each state [states, DAY] at each minute."""
     diff = np.zeros((len(states), DAY + 1))
     index = {s: i for i, s in enumerate(states)}
-    acts = plans["act"].map(index).to_numpy()
+    acts = plans["act"].map(index).to_numpy(int)
     start = plans["start"].clip(0, DAY).to_numpy(int)
     end = plans["end"].clip(0, DAY).to_numpy(int)
     np.add.at(diff, (acts, start), 1)
