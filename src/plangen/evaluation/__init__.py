@@ -27,7 +27,10 @@ shifted by one standard deviation scores 1):
     tour must go out and back the same distance), with work and education
     one facility per zone and home a single facility;
   - invalid: times are inconsistent (not starting at 0 and ending at the
-    day's end, or activities and trips overlapping or leaving gaps).
+    day's end, or activities and trips overlapping or leaving gaps);
+  - vehicle: a private vehicle (car, van, motorbike) is driven from where
+    there is none, or taken from home on a tour that comes back without it
+    (every private trip counted as driven, none as a passenger).
 
 Per-type domains average over types, weighted by the target's counts. An EMD
 type's scale is the target's standard deviation for that type, or over all
@@ -61,8 +64,9 @@ DOMAINS = (
     "consecutive",
     "spatial",
     "invalid",
+    "vehicle",
 )
-CORRECTNESS = ("not_home_based", "consecutive", "spatial", "invalid")
+CORRECTNESS = ("not_home_based", "consecutive", "spatial", "invalid", "vehicle")
 # continuous values below these are pooled at them before taking logs
 MIN_DISTANCE = 0.1  # km
 MIN_SPEED = 0.5  # km/h
@@ -283,6 +287,9 @@ def valid(plans: pd.DataFrame) -> pd.Series:
 FIXED_FACILITIES = ("work", "education")
 # activities that should never follow themselves
 NO_REPEAT = ("home", "work", "education")
+# modes of a private vehicle the traveller drives and leaves at the destination
+# (bikes are left out: they are not tracked)
+PRIVATE_MODES = ("car", "van", "motorbike", "motorcycle", "moped")
 # tour legs may exceed the sum of the others by this much (relative, km)
 TOUR_REL_TOL = 0.2
 TOUR_ABS_TOL = 0.5
@@ -338,13 +345,61 @@ def inconsistent_tours(
     return tours["longest"] > tours["rest"] * (1 + rel_tol) + abs_tol
 
 
+def inconsistent_vehicles(
+    plans: pd.DataFrame, private: tuple[str, ...] = PRIVATE_MODES
+) -> pd.Series:
+    """Per person (index pid): True where private vehicles cannot be where they
+    are used. Every vehicle starts at home (as many as needed) and moves with
+    its driver, staying at a trip's destination until driven again; places are
+    `facilities`. A plan is inconsistent if
+
+    - a private trip leaves somewhere other than home without a vehicle left
+      there (e.g. driving from work after arriving on foot, or from a plan's
+      first activity away from home), or
+    - it arrives home while a vehicle taken from home that day is still
+      elsewhere (e.g. driving to work and taking the bus back).
+
+    Plans that never return home are only checked by the first rule.
+    """
+    plans = plans.sort_values(["pid", "seq"], kind="stable")
+    pid = plans["pid"].to_numpy()
+    mode = plans["mode"].astype(object).to_numpy()
+    driven = np.isin(mode, list(private))
+    facility = facilities(plans)
+    bad: dict[object, bool] = {}
+    if not len(pid):
+        return pd.Series(bad, dtype=bool)
+    start = 0
+    for end in np.r_[np.flatnonzero(pid[1:] != pid[:-1]) + 1, len(pid)]:
+        parked: dict[object, int] = {}  # vehicles left away from home
+        broken = False
+        for k in range(start, end - 1):
+            here, there = facility[k], facility[k + 1]
+            if driven[k]:
+                if here != HOME:
+                    if not parked.get(here):
+                        broken = True
+                        break
+                    parked[here] -= 1
+                if there != HOME:
+                    parked[there] = parked.get(there, 0) + 1
+            if there == HOME and any(parked.values()):
+                broken = True
+                break
+        bad[pid[start]] = broken
+        start = end
+    return pd.Series(bad, dtype=bool)
+
+
 def correctness(plans: pd.DataFrame) -> pd.DataFrame:
     """Per person (index pid), True where a rule is broken:
 
     - not_home_based: the plan does not start, or does not end, at home;
     - consecutive: home, work or education directly follows itself;
     - spatial: a tour's trip distances are inconsistent (`inconsistent_tours`);
-    - invalid: the plan's times are inconsistent (see `valid`).
+    - invalid: the plan's times are inconsistent (see `valid`);
+    - vehicle: private vehicles are used where there are none
+      (`inconsistent_vehicles`).
     """
     plans = plans.sort_values(["pid", "seq"], kind="stable")
     groups = plans.groupby("pid", sort=True)
@@ -361,7 +416,8 @@ def correctness(plans: pd.DataFrame) -> pd.DataFrame:
         }
     )
     flags["spatial"] = spatial.reindex(flags.index, fill_value=False).astype(bool)
-    return flags[["not_home_based", "consecutive", "spatial", "invalid"]]
+    flags["vehicle"] = inconsistent_vehicles(plans).reindex(flags.index)
+    return flags[list(CORRECTNESS)]
 
 
 def _trips(plans: pd.DataFrame) -> pd.DataFrame:

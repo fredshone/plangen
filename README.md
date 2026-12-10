@@ -29,7 +29,9 @@ between them (mode, duration and distance).
   activity and trip durations, distances and speeds; plus the share of
   plans breaking correctness rules (not starting and ending at home;
   consecutive home, work or education; trip distances that cannot close a
-  tour; inconsistent times). During training, plans are also generated for
+  tour; inconsistent times; private vehicles (car, van, motorbike) driven
+  from where there is none, or left away from home at the end of a tour).
+  During training, plans are also generated for
   training people (`eval_train/*`: close to `eval/*` unless the model copies
   its training plans), and observed training plans are scored against the
   held-out ones (`baseline/*`: what real plans score).

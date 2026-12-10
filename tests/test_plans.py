@@ -33,6 +33,7 @@ from plangen.evaluation import (
     compare,
     correctness,
     emd,
+    inconsistent_vehicles,
     tours,
     valid,
 )
@@ -400,10 +401,11 @@ def test_early_stopping_on_smoothed_score() -> None:
 
 
 def plan(pid: int, *steps: tuple) -> pd.DataFrame:
-    """A plan from (act, zone, distance of the trip after it) steps, an hour
-    per activity and 10 minutes per trip, the last activity to midnight."""
+    """A plan from (act, zone, distance of the trip after it[, its mode])
+    steps (by car unless given), an hour per activity and 10 minutes per trip,
+    the last activity to midnight."""
     rows, t = [], 0
-    for seq, (act, zone, distance) in enumerate(steps):
+    for seq, (act, zone, distance, *mode) in enumerate(steps):
         last = seq == len(steps) - 1
         end = 1440 if last else t + 60
         rows.append(
@@ -414,13 +416,86 @@ def plan(pid: int, *steps: tuple) -> pd.DataFrame:
                 "zone": zone,
                 "start": t,
                 "end": end,
-                "mode": None if last else "car",
+                "mode": None if last else (mode[0] if mode else "car"),
                 "trip_duration": np.nan if last else 10.0,
                 "distance": np.nan if last else distance,
             }
         )
         t = end + 10
     return pd.DataFrame(rows)
+
+
+def test_vehicle_consistency() -> None:
+    plans = pd.concat(
+        [
+            # driven out and back, or on through other stops
+            plan(0, ("home", "u", 2), ("shop", "u", 2), ("home", "u", None)),
+            plan(
+                1,
+                ("home", "u", 2),
+                ("work", "u", 1),
+                ("shop", "u", 2),
+                ("home", "u", None),
+            ),
+            # car left at work while walking to lunch, then driven home
+            plan(
+                2,
+                ("home", "u", 5),
+                ("work", "u", 1, "walk"),
+                ("shop", "u", 1, "walk"),
+                ("work", "u", 5),
+                ("home", "u", None),
+            ),
+            # (ii) driven to work, back by bus: the car is not home
+            plan(3, ("home", "u", 5), ("work", "u", 5, "bus"), ("home", "u", None)),
+            # (i) bus to work, driven home: no car at work
+            plan(4, ("home", "u", 5, "bus"), ("work", "u", 5), ("home", "u", None)),
+            # (i) walked on from where the car was left, then driven
+            plan(
+                5,
+                ("home", "u", 5),
+                ("work", "u", 1, "walk"),
+                ("shop", "u", 5),
+                ("home", "u", None),
+            ),
+            # work in another zone is another place
+            plan(
+                6,
+                ("home", "u", 5),
+                ("work", "u", 1, "walk"),
+                ("work", "r", 5),
+                ("home", "u", None),
+            ),
+            # vans and motorbikes are private too; bikes and the rest are not
+            plan(
+                7, ("home", "u", 5, "van"), ("work", "u", 5, "bus"), ("home", "u", None)
+            ),
+            plan(8, ("home", "u", 5, "bike"), ("work", "u", 5), ("home", "u", None)),
+            plan(
+                9,
+                ("home", "u", 5, "bike"),
+                ("work", "u", 5, "bike"),
+                ("home", "u", None),
+            ),
+            # a car left out, then another taken from home: the first tour fails
+            plan(
+                10,
+                ("home", "u", 5),
+                ("shop", "u", 5, "walk"),
+                ("home", "u", 5),
+                ("work", "u", 5),
+                ("home", "u", None),
+            ),
+            # never back home: a car left out is not checked
+            plan(11, ("home", "u", 5), ("work", "u", None)),
+            plan(12, ("home", "u", None)),
+        ],
+        ignore_index=True,
+    )
+    bad = inconsistent_vehicles(plans)
+    assert bad[bad].index.tolist() == [3, 4, 5, 6, 7, 8, 10]
+    assert correctness(plans)["vehicle"].equals(bad.rename("vehicle"))
+    assert inconsistent_vehicles(plans.iloc[:0]).empty
 
 
 def test_correctness_rules() -> None:
@@ -486,6 +561,8 @@ def test_correctness_rules() -> None:
     assert flags["consecutive"].tolist() == [False] * 6 + [True, False]
     assert flags["not_home_based"].tolist() == [False] * 7 + [True]
     assert not flags["invalid"].any()
+    # all by car: only the plan starting away from home has no car to drive
+    assert flags["vehicle"].tolist() == [False] * 7 + [True]
     # tours: one per return to a facility, single-trip loops left out
     found = tours(plans)
     assert found.groupby("pid").size().to_dict() == {
