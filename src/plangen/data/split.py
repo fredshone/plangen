@@ -145,9 +145,10 @@ def stratified_sample(
 def matched_sample(
     strata: Strata, pool: np.ndarray, like: np.ndarray, rng: np.random.Generator
 ) -> np.ndarray:
-    """Sorted indices of people from `pool`, as many from each stratum as `like`
-    has, drawn without replacement (fewer, with a warning, where a stratum's
-    pool runs short)."""
+    """Sorted indices of as many people from `pool` as `like` holds, as many
+    from each stratum as `like` has, drawn without replacement. Where a
+    stratum's pool runs short, the rest are drawn at random from the pool's
+    other people (with a warning), so the sample keeps `like`'s size."""
     n_strata = len(strata.names)
     want = np.bincount(strata.codes[like], minlength=n_strata)
     ids = rng.permutation(pool)
@@ -156,14 +157,19 @@ def matched_sample(
     ids, codes = ids[order], codes[order]
     start = np.searchsorted(codes, np.arange(n_strata))
     rank = np.arange(len(ids)) - start[codes]
-    picked = ids[rank < want[codes]]
-    short = want - np.bincount(strata.codes[picked], minlength=n_strata)
-    if short.any():
-        logger.warning(
-            f"Matched sample is {int(short.sum())} people short: too few in "
-            f"strata {[strata.names[g] for g in np.flatnonzero(short)][:10]}"
+    chosen = rank < want[codes]
+    short = int(len(like) - chosen.sum())
+    if short:
+        short_strata = np.flatnonzero(
+            want > np.bincount(codes[chosen], minlength=n_strata)
         )
-    return np.sort(picked)
+        logger.warning(
+            f"Matched sample is {short} people short in strata "
+            f"{[strata.names[g] for g in short_strata][:10]}: filled at random"
+        )
+        rest = np.flatnonzero(~chosen)
+        chosen[rng.choice(rest, min(short, len(rest)), replace=False)] = True
+    return np.sort(ids[chosen])
 
 
 def split_indices(

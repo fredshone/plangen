@@ -380,6 +380,13 @@ class LoaderConfig:
     # if None, the validation split is also used for testing
     test_split: float | None = None
     strata: list[str] = field(default_factory=lambda: ["source"])
+    # the observed reference samples (training people scored against the
+    # validation and test people, see `PlanDataModule`) match their target's
+    # count in each joint combination of these attribute columns, e.g. [day,
+    # age, employment], so they differ from the target only within those
+    # groups, as plans generated for the target's own attributes do. None: the
+    # `strata` columns. Unlike `strata`, this leaves the splits alone.
+    reference_strata: list[str] | None = None
     # validation and test together hold out at most this share of a stratum's
     # people (the rest stay in training); a stratum whose share needs more is
     # oversampled from those it may give, with a warning

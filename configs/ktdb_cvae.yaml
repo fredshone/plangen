@@ -12,10 +12,19 @@ checkpoint:
   save_last: true
 
 eval:
-  every_n_steps: 5000
+  # scored within each category of the labels too (the objective: it rewards
+  # using them, so it ranks models that ignore attributes fairly), at ~8 s
+  # extra per evaluation on CPU; every 1000 steps with generous patience and
+  # smoothing, as the model's score swings between checkpoints (and the
+  # cosine LR decay over max_steps settles it late in training)
+  every_n_steps: 1000
   objective: mean
-  split_on: null
+  split_on: [age, sex, employment, occupation, hh_income, dwelling, has_licence, hh_size, hh_children, vehicles, hh_zone]
   save_best: true
+  # early stopping on the smoothed validation score; the test people
+  # (data.loader.test_split) are kept for the final evaluation only
+  smoothing: 0.7
+  patience: 10
 
 # conditional VAE: conditional prior p(z | labels), transformer posterior
 # q(z | plan, labels), LSTM decoder fed z and the labels at every step, with
@@ -84,8 +93,12 @@ data:
     train_batch_size: 512
     val_batch_size: 8192
     sampling: weighted
-    val_split: 0.05
+    # evaluation distances depend on sample size: validation, test and their
+    # matched training references are all the same size (every person of each)
+    val_split: 0.1
+    test_split: 0.1
+    warn_stratum_fraction: 0.25
     strata: []
     on_device: true
-  eval_size: 5000
+  eval_size: null
   cache_dir: ~/.cache/plangen

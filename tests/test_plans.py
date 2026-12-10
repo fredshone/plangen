@@ -33,6 +33,7 @@ from plangen.evaluation import (
     compare,
     correctness,
     emd,
+    inconsistent_vehicles,
     tours,
     valid,
 )
@@ -282,6 +283,24 @@ def test_compare(plans: pd.DataFrame, attributes: pd.DataFrame) -> None:
     assert different["invalid"] == 0
     split = compare(plans, plans, attributes, attributes, split_on=["gender"])
     assert (split.drop(list(CORRECTNESS)) == 0).all()
+    # a group the synthetic people lack scores as missing, not an error
+    lacking = attributes[attributes["gender"] != attributes["gender"].iloc[0]]
+    lacking_plans = plans[plans["pid"].isin(lacking["pid"])]
+    split = compare(plans, lacking_plans, attributes, lacking, split_on=["gender"])
+    assert split["trips"] > 0
+    # a column with one group is skipped rather than repeating the unsplit score
+    single = attributes.assign(country="uk")
+    unsplit = compare(plans, lacking_plans)
+    assert compare(
+        plans, lacking_plans, single, lacking.assign(country="uk"), ["country"]
+    ).equals(unsplit)
+    assert compare(
+        plans,
+        lacking_plans,
+        single,
+        lacking.assign(country="uk"),
+        ["gender", "country"],
+    ).equals(split)
     broken = plans.copy()
     broken.loc[broken.index[0], "end"] += 5
     assert compare(plans, broken)["invalid"] > 0
@@ -298,7 +317,12 @@ def test_reference_sample_and_baseline(
         attributes_path=tmp_path / "attributes.csv",
         labels=LabelEncoderConfig(labels=["gender", "age"]),
         plans=PlanEncoderConfig(max_length=8),
-        loader=LoaderConfig(val_split=0.1, strata=["gender"]),
+        loader=LoaderConfig(
+            val_split=0.1,
+            test_split=0.1,
+            strata=["gender"],
+            reference_strata=["gender", "hh_zone"],
+        ),
         eval_size=60,
         cache_dir=tmp_path / "cache",
     )
@@ -309,14 +333,30 @@ def test_reference_sample_and_baseline(
     # as many training people as evaluation people, matched by stratum
     assert len(reference_pids) == len(eval_pids) == 60
     assert reference_pids <= train_pids and not reference_pids & eval_pids
-    assert (
-        data.reference_attributes["gender"].value_counts().to_dict()
-        == data.eval_attributes["gender"].value_counts().to_dict()
-    )
+    # matched on the reference strata, not the split strata
+    for reference, target in [
+        (data.reference_attributes, data.eval_attributes),
+        (data.test_reference_attributes, data.test_attributes),
+    ]:
+        assert (
+            reference.value_counts(["gender", "hh_zone"]).to_dict()
+            == target.value_counts(["gender", "hh_zone"]).to_dict()
+        )
     assert set(data.reference_plans["pid"]) == reference_pids
+    # as many test people, apart from validation and training, with a matched
+    # training reference of their own
+    test_pids = set(data.test_attributes["pid"])
+    assert len(test_pids) == 60
+    assert set(data.test_plans["pid"]) == test_pids
+    assert not test_pids & (eval_pids | train_pids)
+    test_reference_pids = set(data.test_reference_attributes["pid"])
+    assert len(test_reference_pids) == len(test_pids)
+    assert test_reference_pids <= train_pids
+    assert set(data.test_reference_plans["pid"]) == test_reference_pids
     # the cache keeps them
     cached = PlanDataModule(**kwargs)  # type: ignore[arg-type]
     pd.testing.assert_frame_equal(cached.reference_plans, data.reference_plans)
+    pd.testing.assert_frame_equal(cached.test_plans, data.test_plans)
 
     callback = EvalCallback()
     baseline = callback._score(
@@ -327,13 +367,45 @@ def test_reference_sample_and_baseline(
     assert set(baseline) == {f"baseline/{d}" for d in DOMAINS} | {"baseline/score"}
     assert 0 < baseline["baseline/score"] < 1
     assert baseline["baseline/invalid"] == 0
+    # by attribute too: the objective, and further from the target than the
+    # population score at these sizes
+    callback = EvalCallback(split_on=["gender", "hh_zone"])
+    both = callback._score(
+        (data.eval_plans, data.eval_attributes),
+        (data.reference_plans, data.reference_attributes),
+        "baseline",
+        sliced=True,
+    )
+    assert set(both) == set(baseline) | {
+        f"baseline_sliced/{d}" for d in [*DOMAINS, "score"]
+    }
+    assert both["baseline_sliced/score"] > both["baseline/score"]
+    assert callback.objective_key == "eval_sliced/score"
+
+
+def test_early_stopping_on_smoothed_score() -> None:
+    callback = EvalCallback(patience=2, smoothing=0.5)
+    # a lucky low draw moves the smoothed score only halfway
+    assert callback.track(0.04) and callback.track(0.02)
+    assert callback.smooth == pytest.approx(0.03)
+    assert callback.track(0.025) and callback.track(0.02)
+    assert callback.best_score == pytest.approx(0.02375)
+    # stops after `patience` evaluations without improving
+    assert not callback.track(0.05) and not callback.should_stop
+    assert not callback.track(0.05) and callback.should_stop
+    assert callback.best_score == pytest.approx(0.02375)
+    # and resumes from its state
+    resumed = EvalCallback(patience=2, smoothing=0.5)
+    resumed.load_state_dict(callback.state_dict())
+    assert resumed.should_stop and resumed.smooth == callback.smooth
 
 
 def plan(pid: int, *steps: tuple) -> pd.DataFrame:
-    """A plan from (act, zone, distance of the trip after it) steps, an hour
-    per activity and 10 minutes per trip, the last activity to midnight."""
+    """A plan from (act, zone, distance of the trip after it[, its mode])
+    steps (by car unless given), an hour per activity and 10 minutes per trip,
+    the last activity to midnight."""
     rows, t = [], 0
-    for seq, (act, zone, distance) in enumerate(steps):
+    for seq, (act, zone, distance, *mode) in enumerate(steps):
         last = seq == len(steps) - 1
         end = 1440 if last else t + 60
         rows.append(
@@ -344,13 +416,86 @@ def plan(pid: int, *steps: tuple) -> pd.DataFrame:
                 "zone": zone,
                 "start": t,
                 "end": end,
-                "mode": None if last else "car",
+                "mode": None if last else (mode[0] if mode else "car"),
                 "trip_duration": np.nan if last else 10.0,
                 "distance": np.nan if last else distance,
             }
         )
         t = end + 10
     return pd.DataFrame(rows)
+
+
+def test_vehicle_consistency() -> None:
+    plans = pd.concat(
+        [
+            # driven out and back, or on through other stops
+            plan(0, ("home", "u", 2), ("shop", "u", 2), ("home", "u", None)),
+            plan(
+                1,
+                ("home", "u", 2),
+                ("work", "u", 1),
+                ("shop", "u", 2),
+                ("home", "u", None),
+            ),
+            # car left at work while walking to lunch, then driven home
+            plan(
+                2,
+                ("home", "u", 5),
+                ("work", "u", 1, "walk"),
+                ("shop", "u", 1, "walk"),
+                ("work", "u", 5),
+                ("home", "u", None),
+            ),
+            # (ii) driven to work, back by bus: the car is not home
+            plan(3, ("home", "u", 5), ("work", "u", 5, "bus"), ("home", "u", None)),
+            # (i) bus to work, driven home: no car at work
+            plan(4, ("home", "u", 5, "bus"), ("work", "u", 5), ("home", "u", None)),
+            # (i) walked on from where the car was left, then driven
+            plan(
+                5,
+                ("home", "u", 5),
+                ("work", "u", 1, "walk"),
+                ("shop", "u", 5),
+                ("home", "u", None),
+            ),
+            # work in another zone is another place
+            plan(
+                6,
+                ("home", "u", 5),
+                ("work", "u", 1, "walk"),
+                ("work", "r", 5),
+                ("home", "u", None),
+            ),
+            # vans and motorbikes are private too; bikes and the rest are not
+            plan(
+                7, ("home", "u", 5, "van"), ("work", "u", 5, "bus"), ("home", "u", None)
+            ),
+            plan(8, ("home", "u", 5, "bike"), ("work", "u", 5), ("home", "u", None)),
+            plan(
+                9,
+                ("home", "u", 5, "bike"),
+                ("work", "u", 5, "bike"),
+                ("home", "u", None),
+            ),
+            # a car left out, then another taken from home: the first tour fails
+            plan(
+                10,
+                ("home", "u", 5),
+                ("shop", "u", 5, "walk"),
+                ("home", "u", 5),
+                ("work", "u", 5),
+                ("home", "u", None),
+            ),
+            # never back home: a car left out is not checked
+            plan(11, ("home", "u", 5), ("work", "u", None)),
+            plan(12, ("home", "u", None)),
+        ],
+        ignore_index=True,
+    )
+    bad = inconsistent_vehicles(plans)
+    assert bad[bad].index.tolist() == [3, 4, 5, 6, 7, 8, 10]
+    assert correctness(plans)["vehicle"].equals(bad.rename("vehicle"))
+    assert inconsistent_vehicles(plans.iloc[:0]).empty
 
 
 def test_correctness_rules() -> None:
@@ -416,6 +561,8 @@ def test_correctness_rules() -> None:
     assert flags["consecutive"].tolist() == [False] * 6 + [True, False]
     assert flags["not_home_based"].tolist() == [False] * 7 + [True]
     assert not flags["invalid"].any()
+    # all by car: only the plan starting away from home has no car to drive
+    assert flags["vehicle"].tolist() == [False] * 7 + [True]
     # tours: one per return to a facility, single-trip loops left out
     found = tours(plans)
     assert found.groupby("pid").size().to_dict() == {
@@ -513,6 +660,7 @@ def test_train_sample_export(
             "--data.loader.val_split=0.1",
             "--data.loader.strata=[]",
             "--data.eval_size=50",
+            "--eval.split_on=[gender]",
             "--trainer.max_steps=3",
             "--trainer.accelerator=cpu",
             "--trainer.logger=false",
@@ -566,6 +714,40 @@ def test_train_sample_export(
     assert len(people) == 200 and set(people["source_pid"]) == set(held_out["pid"])
     schedules = pd.read_csv(tmp_path / "report" / "train" / "activity_schedules.csv")
     assert schedules["pid"].nunique() == 200
+
+    # the recursive hot-deck baseline, scored the same way, also by attribute
+    main(
+        [
+            "eval",
+            "rhdm",
+            str(tmp_path / "observed.csv"),
+            str(tmp_path / "held_out.csv"),
+            "--train",
+            str(tmp_path / "observed.csv"),
+            str(tmp_path / "train.csv"),
+            "--split-on",
+            "gender",
+            "employment",
+            "--min-donors=3",
+            f"--out={tmp_path / 'rhdm'}",
+            "--format=csv",
+        ]
+    )
+    for name in ("summary", "summary_sliced"):
+        table = pd.read_csv(tmp_path / "rhdm" / f"{name}.csv", index_col="domain")
+        assert list(table.columns) == ["held_out", "train", "baseline"]
+        assert table.loc["invalid"].eq(0).all()
+    copied = pd.read_csv(tmp_path / "rhdm" / "held_out" / "activity_schedules.csv")
+    assert copied["pid"].nunique() == 100
+    main(
+        [
+            "rank-attributes",
+            str(tmp_path / "observed.csv"),
+            str(tmp_path / "train.csv"),
+            "gender",
+            "employment",
+        ]
+    )
 
     bundle = export_bundle(ckpt, tmp_path / "bundle")
     predictor = Predictor.load(bundle)

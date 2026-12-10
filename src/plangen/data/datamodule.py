@@ -30,7 +30,7 @@ from plangen.encoding import PlanEncoder, TableEncoder
 logger = logging.getLogger(__name__)
 
 # bump when the encoded data or the cache layout changes
-CACHE_VERSION = 3
+CACHE_VERSION = 6
 
 
 def effective_sample_size(weights: Tensor) -> float:
@@ -102,7 +102,7 @@ class PlanDataModule(DataModule):
         labels: LabelEncoderConfig,
         plans: PlanEncoderConfig | None = None,
         loader: LoaderConfig | None = None,
-        eval_size: int = 5000,
+        eval_size: int | None = None,
         cache_dir: Path | None = None,
         people: PlanDataConfig | None = None,
     ) -> None:
@@ -117,11 +117,18 @@ class PlanDataModule(DataModule):
             people (PlanDataConfig): Which people are loaded (filters, people
                 without plans, home zones).
             loader (LoaderConfig): Batching and splits.
-            eval_size (int): Validation people whose raw plans and attributes
-                are kept for evaluation (`eval_plans`, `eval_attributes`). As
-                many training people, matched by stratum, are kept as an
-                observed reference (`reference_plans`, `reference_attributes`):
-                how far real plans sit from the evaluation ones.
+            eval_size (int, optional): How many validation people's raw plans
+                and attributes are kept for evaluation during training
+                (`eval_plans`, `eval_attributes`: checkpoint selection, early
+                stopping, sweep objectives), and as many test people's for the
+                final evaluation only (`test_plans`, `test_attributes`; with no
+                test split, the test people are the validation ones). None:
+                every one. Each has a reference of as many training people,
+                matched by stratum (`reference_*`, `test_reference_*`): how far
+                real plans sit from them. Evaluation distances are biased by
+                sample size, so compare only equal-sized samples: give
+                validation and test the same split size, and generate one plan
+                per person.
             cache_dir (Path, optional): Cache the encoded data here, keyed by the
                 input files (path, size, mtime) and every setting that changes
                 it, so later runs (e.g. sweep trials) skip loading and encoding.
@@ -164,6 +171,10 @@ class PlanDataModule(DataModule):
         self.eval_plans = tables["eval_plans"]
         self.reference_attributes = tables["reference_attributes"]
         self.reference_plans = tables["reference_plans"]
+        self.test_attributes = tables["test_attributes"]
+        self.test_plans = tables["test_plans"]
+        self.test_reference_attributes = tables["test_reference_attributes"]
+        self.test_reference_plans = tables["test_reference_plans"]
 
     def _encode(
         self,
@@ -172,7 +183,7 @@ class PlanDataModule(DataModule):
         labels: LabelEncoderConfig,
         plans: PlanEncoderConfig,
         loader: LoaderConfig,
-        eval_size: int,
+        eval_size: int | None,
         people: PlanDataConfig,
     ) -> tuple[dict[str, Tensor], dict[str, pd.DataFrame], Strata]:
         """Fit the encoders and encode: (flat dataset tensors, evaluation and
@@ -209,18 +220,43 @@ class PlanDataModule(DataModule):
         # the validation sample is ordered round-robin across strata, so its
         # first eval_size people are balanced too; oversampling repeats people,
         # but each is evaluated once (pids must be unique)
-        train_indices, val_indices, _ = split_indices(len(attributes), loader, strata)
+        train_indices, val_indices, test_indices = split_indices(
+            len(attributes), loader, strata
+        )
         eval_rows = np.unique(val_indices[:eval_size].numpy())
+        test_rows = np.unique(test_indices[:eval_size].numpy())
+        if len(test_rows) != len(eval_rows):
+            logger.warning(
+                f"{len(eval_rows)} validation and {len(test_rows)} test people "
+                "are evaluated: their scores are not comparable (evaluation "
+                "distances depend on sample size); use equal split sizes"
+            )
         # observed training people in the same strata proportions: the baseline
         # a perfect model would reach (sampling noise, not model error)
+        reference_strata = (
+            strata
+            if loader.reference_strata is None
+            else make_strata(attributes, loader.reference_strata)
+        )
         reference_rows = matched_sample(
-            strata,
+            reference_strata,
             train_indices.numpy(),
             eval_rows,
             np.random.default_rng([loader.split_seed, 1]),
         )
+        test_reference_rows = matched_sample(
+            reference_strata,
+            train_indices.numpy(),
+            test_rows,
+            np.random.default_rng([loader.split_seed, 2]),
+        )
         tables = {}
-        for name, rows in (("eval", eval_rows), ("reference", reference_rows)):
+        for name, rows in (
+            ("eval", eval_rows),
+            ("test", test_rows),
+            ("reference", reference_rows),
+            ("test_reference", test_reference_rows),
+        ):
             chosen = attributes.iloc[rows].reset_index(drop=True)
             tables[f"{name}_attributes"] = chosen
             tables[f"{name}_plans"] = plans_df[
@@ -257,7 +293,16 @@ PLAN_PREFIX = "plan."
 TENSORS = "tensors.pt"
 ENCODERS = "encoders.json"  # written last: its presence marks a complete cache
 # raw tables kept for evaluation, each cached as <name>.parquet
-TABLES = ("eval_attributes", "eval_plans", "reference_attributes", "reference_plans")
+TABLES = (
+    "eval_attributes",
+    "eval_plans",
+    "test_attributes",
+    "test_plans",
+    "reference_attributes",
+    "reference_plans",
+    "test_reference_attributes",
+    "test_reference_plans",
+)
 STRATA = "strata.json"
 
 
@@ -271,7 +316,7 @@ def cache_key(
     labels: LabelEncoderConfig,
     plans: PlanEncoderConfig,
     loader: LoaderConfig,
-    eval_size: int,
+    eval_size: int | None,
     people: PlanDataConfig | None = None,
 ) -> str:
     """Hash of the inputs and settings that determine the encoded data (not
@@ -298,6 +343,7 @@ def cache_key(
             loader.test_split,
             loader.split_seed,
             loader.strata,
+            loader.reference_strata,
         ],
         "eval_size": eval_size,
         "people": asdict(people or PlanDataConfig()),
