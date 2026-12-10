@@ -63,6 +63,38 @@ between them (mode, duration and distance).
 
 Still to do: plan augmentation (`plangen.data.augment`).
 
+## Latest results
+
+NTS 2024 (December 2026). Each architecture is the best config from its
+sweep, retrained with checkpoints picked on the sliced validation score
+(every 1000 steps, patience 10, up to 50k steps). Results are for the
+11,013 test people, with one generated plan per person. Lower is better; scores are the
+mean over the 15 domains (×1000). Population scores everyone together;
+sliced scores within each category of the 11 attributes, then averages. The
+floor is as many real training people's plans, so it is what real data
+scores; RHDM copies the plans of matched training people.
+
+| | population | sliced | sliced − floor | spatial | vehicle |
+|---|---|---|---|---|---|
+| real floor | 11.4 | 21.1 | 0 | 3.1% | 2.2% |
+| RHDM | 10.9 | 21.0 | −0.1 | 3.2% | 2.1% |
+| AR transformer, prefix | **14.0** | **23.2** | **+2.0** | 3.9% | 1.8% |
+| AR RNN | 14.8 | 23.5 | +2.4 | 3.7% | 1.6% |
+| AR transformer, cross-attention | 16.0 | 24.8 | +3.6 | 3.6% | 1.9% |
+| CVAE | 25.0 | 33.7 | +12.6 | 10.6% | 3.3% |
+
+- The AR models are close to real data on plan structure (trip counts,
+  activity and mode shares, sequences, time of day). The gap is in
+  continuous detail (activity durations, trip distances and speeds), most
+  of all for older people and young children.
+- RHDM sits at the floor, as it copies real plans. The learned models must
+  earn their place on what copying cannot do (new plans, unseen attribute
+  combinations).
+- The CVAE's trip distances often cannot close a tour (spatial 10.6%).
+- About 2% of real people break the vehicle rule, mostly car passengers
+  (every car trip is counted as driven), so models can score below the real
+  rate.
+
 ## Install
 
 plangen uses [uv](https://docs.astral.sh/uv/). The torch build is chosen by a
