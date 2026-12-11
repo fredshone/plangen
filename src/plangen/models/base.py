@@ -1,6 +1,8 @@
 """Base class for trainable plan models."""
 
 import math
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, ClassVar
 
 import torch
@@ -25,6 +27,8 @@ class PlanModel(LightningModule):
     def __init__(self, optim: OptimConfig | dict | None = None) -> None:
         super().__init__()
         self.optim_cfg = coerce(OptimConfig, optim)
+        # exponential moving average of the parameters (optim.ema_decay)
+        self._ema: list[Tensor] | None = None
 
     @property
     def sampler(self) -> Sampler:
@@ -57,6 +61,35 @@ class PlanModel(LightningModule):
             on_epoch=True,
             prog_bar=True,
         )
+
+    def on_train_batch_end(self, outputs: Any, batch: Any, batch_idx: int) -> None:
+        decay = self.optim_cfg.ema_decay
+        if not decay:
+            return
+        params = [p.detach() for p in self.parameters()]
+        if self._ema is None:
+            self._ema = [p.clone() for p in params]
+            return
+        # the usual warmup: early averages forget the random start quickly
+        step = self.global_step
+        weight = 1 - min(decay, (1 + step) / (10 + step))
+        torch._foreach_lerp_(self._ema, params, weight)
+
+    @contextmanager
+    def averaged(self) -> Iterator[None]:
+        """Use the averaged parameters (if any) inside the block."""
+        if self._ema is None:
+            yield
+            return
+        params = list(self.parameters())
+        saved = [p.detach().clone() for p in params]
+        with torch.no_grad():
+            torch._foreach_copy_([p.data for p in params], self._ema)
+        try:
+            yield
+        finally:
+            with torch.no_grad():
+                torch._foreach_copy_([p.data for p in params], saved)
 
     def on_before_optimizer_step(self, optimizer: torch.optim.Optimizer) -> None:
         """Log the gradient norm (before any clipping) when metrics are logged."""

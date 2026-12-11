@@ -35,6 +35,10 @@ class PlanDataset:
         self.labels = labels
         self.augment = augment
         self.label_augment = label_augment
+        # alternative versions of some plan fields [N, copies, L] (e.g.
+        # de-heaped copies, see `plangen.data.augment.deheaped_copies`):
+        # training batches take one copy per row in place of the field
+        self.alternatives: dict[str, Tensor] = {}
 
     def __len__(self) -> int:
         return len(self.labels)
@@ -45,13 +49,15 @@ class PlanDataset:
 
     def to(self, device: torch.device | str) -> "PlanDataset":
         """A copy with every tensor on `device` (the augmentation is shared)."""
-        return PlanDataset(
+        moved = PlanDataset(
             {k: v.to(device) for k, v in self.plan.items()},
             self.weights.to(device),
             self.labels.to(device),
             augment=self.augment,
             label_augment=self.label_augment,
         )
+        moved.alternatives = {k: v.to(device) for k, v in self.alternatives.items()}
+        return moved
 
     def get_batch(self, idx: Tensor, augment: bool = False) -> Batch:
         """Rows `idx`; with `augment`, plans and labels pass through their
@@ -59,6 +65,12 @@ class PlanDataset:
         unchanged)."""
         plan = {k: v[idx] for k, v in self.plan.items()}
         labels = self.labels[idx]
+        if augment and self.alternatives:
+            first = next(iter(self.alternatives.values()))
+            copy = torch.randint(first.shape[1], (len(idx),), device=first.device)
+            rows = idx.to(first.device)
+            for name, values in self.alternatives.items():
+                plan[name] = values[rows, copy].to(plan[name].dtype)
         if augment and self.augment is not None:
             plan = self.augment(plan)
         if augment and self.label_augment is not None:

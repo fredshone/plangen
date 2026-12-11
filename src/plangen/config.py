@@ -24,6 +24,18 @@ class PlanDataConfig:
 
 
 @dataclass
+class AugmentConfig:
+    """Training augmentation of plans."""
+
+    # de-heaped copies of each training plan (`plangen.evaluation.heaping`,
+    # rounding fitted on the training people): survey rounding (e.g. whole
+    # miles, 5-minute times) is a reporting artefact, so training batches draw
+    # one copy per person instead of the reported plan. 0: off
+    deheap_copies: int = 0
+    seed: int = 0
+
+
+@dataclass
 class PlanEncoderConfig:
     """The E1 plan encoding: one step per activity, carrying the activity, its
     zone, its duration and the trip that follows it (mode, distance, duration);
@@ -70,6 +82,47 @@ class PlanLossConfig:
 
 
 @dataclass
+class HeadsConfig:
+    """How a step's durations and distance are modelled (`StepHeads`)."""
+
+    # each binned field's distribution: "categorical" (a free logit per bin) or
+    # "mixture" (a mixture of logistics on log1p minutes or log km, integrated
+    # over each bin: smooth, so neighbouring bins share what is learnt)
+    # "mixture_residual": the mixture plus a free logit per bin (starting at
+    # 0), so it can still learn heaping on round values
+    continuous: Literal["categorical", "mixture", "mixture_residual"] = "categorical"
+    components: int = 8
+    # training only: spread each binned target over neighbouring bins with a
+    # Gaussian kernel of this many bins (0: one-hot), so near misses cost less
+    smoothing: float = 0.0
+    # the binned fields smoothed (None: all), e.g. [act_duration], whose bins
+    # are 5 minutes wide past 30 minutes, so smoothing keeps its heaping
+    smooth_fields: list[str] | None = None
+    # the trip's chain after the activity duration: "duration" (distance, then
+    # its duration bins), "speed" (distance, then log speed bins; duration =
+    # distance / speed) or "speed_last" (duration bins, then log speed bins;
+    # distance = speed * duration)
+    trip: Literal["duration", "speed", "speed_last"] = "duration"
+    # a sampled distance within its bin: "log_uniform", or "empirical": the
+    # training distance at the same within-bin quantile (plan_spec's
+    # `distance_quantiles`), which keeps reported heaping (half-mile multiples)
+    distance_sampling: Literal["log_uniform", "empirical"] = "log_uniform"
+    # a sampled duration: as drawn ("edge"), or "empirical": the training
+    # duration at the same quantile within its coarse bin (plan_spec's
+    # `duration_quantiles`), for heaping on 5 minutes when the model's
+    # durations are smooth (mixtures, target smoothing, speeds)
+    duration_sampling: Literal["edge", "empirical"] = "edge"
+    # sampling only: per-field multipliers of the temperature, e.g.
+    # {distance: 0.8} (fields: act, zone, mode, act_duration, distance,
+    # trip_duration, speed)
+    temperatures: dict[str, float] = field(default_factory=dict)
+    speed_bins: int = 64
+    # km/h
+    min_speed: float = 0.5
+    max_speed: float = 500.0
+
+
+@dataclass
 class ARConfig:
     """Autoregressive transformer (`plangen.models.ar_transformer`)."""
 
@@ -91,6 +144,15 @@ class ARConfig:
     # label tokens) or "prefix" (decoder-only: label tokens lead the causal
     # sequence, attending to each other; steps attend to them and earlier steps)
     conditioning: Literal["cross", "prefix"] = "cross"
+    heads: HeadsConfig = field(default_factory=HeadsConfig)
+    # add a projection of the pooled label tokens to every step's state before
+    # the heads (a skip past the decoder, starting at zero), so the step's
+    # values see the attributes directly
+    label_skip: bool = False
+
+    def __post_init__(self) -> None:
+        if isinstance(self.heads, dict):
+            self.heads = HeadsConfig(**self.heads)
 
 
 @dataclass
@@ -415,6 +477,9 @@ class OptimConfig:
     warmup_steps: int = 1000
     min_lr_ratio: float = 0.01
     scheduler_gamma: float = 0.98
+    # exponential moving average of the weights, used for evaluation and saved
+    # in best-eval.ckpt (0: off), e.g. 0.999
+    ema_decay: float = 0.0
 
 
 def coerce[T](cls: type[T], value: T | dict | None) -> T:

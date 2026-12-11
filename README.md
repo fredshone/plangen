@@ -63,6 +63,66 @@ between them (mode, duration and distance).
 
 Still to do: plan augmentation (`plangen.data.augment`).
 
+## Heaping (survey rounding)
+
+Survey respondents round what they report, so observed values pile up on
+round numbers ("heaping"): NTS distances are recorded in tenths of a mile but
+most are whole or half miles, and departure times and trip durations pile up
+on 5 and 15 minutes. These piles are reporting artefacts, not travel
+behaviour, so a model should not have to reproduce them.
+`plangen.evaluation.heaping` learns each survey's rounding levels from the
+values alone (nothing is specific to NTS) and can undo it ("de-heap"):
+
+1. **Base unit**: the largest unit, among the common gaps between distinct
+   values, that at least 97% of the values are multiples of (the recording
+   precision: 1 minute, or 0.16 km, a tenth of a mile at 1.6 km/mile).
+   Values with no base unit (e.g. GPS-measured distances) have no heaping.
+2. **Candidate levels**: multiples L of the unit whose grid holds clearly
+   more values than chance. If values were rounded only at a finer level P
+   (the coarsest level found so far dividing L), a share P / L of the values on
+   P's grid would also be on L's; a candidate needs 1.15 times that, and at
+   least 5 grid points across the central 98% of the values.
+3. **Local check**: the screen also passes grids that merely contain other
+   levels' heaps (e.g. 0.2 when values pile up on whole numbers) or a few
+   popular values (e.g. 8:30 departures on a 170-minute grid). So each level's
+   grid points (leaving out those explained by another level) are compared
+   with the nearest points either side on its parent's grid: together they
+   must hold 1.15 times as many values, and more of them must stand above
+   their neighbours than chance allows (sign test, p <= 0.02). The weakest
+   failing level is dropped and the rest checked again.
+4. **De-heaping** a value: spread it uniformly over +- half the coarsest level
+   whose grid it is on (a reported 15 minutes becomes 7.5-22.5; 17 minutes,
+   on no level but the unit, becomes 16.5-17.5).
+
+Plans are de-heaped as a whole (`deheap_plans`):
+
+- each trip's **departure time** is spread as above;
+- its **distance and duration** are drawn together on the corner-to-corner
+  diagonal of their rounding rectangle (one uniform draw for both, so both are
+  pushed up or both down, and the speed stays close to the reported one);
+- the rectangle is first clipped to the mode's plausible speeds: the 1st to
+  99th percentiles of its reported speeds (all trips' for modes with fewer
+  than 50). Speeds along the diagonal run monotonically between its corners,
+  so it is enough to clip those. If the bottom-left corner is too fast, the
+  minimum duration is raised to min distance / max speed; if too slow, the
+  minimum distance is raised to min duration * min speed. If the top-right
+  corner is too fast, the maximum distance is lowered to max duration * max
+  speed; if too slow, the maximum duration is lowered to max distance / min
+  speed. A trip whose reported speed is itself implausible first has its
+  distance moved to the nearest plausible one at its maximum duration;
+- the plan is then walked forward (whole minutes, trips of at least a
+  minute, no trip departing before the previous one arrives), so activity
+  durations follow and the day still lasts 24 hours. A trip whose duration
+  changes in that walk keeps its drawn speed.
+
+In a simulation with known true trips, this recovers distances and durations
+about as well as spreading them independently, while leaving speeds as close
+to the truth as the reported ones (spreading independently makes them far
+more variable). On NTS 2024 it finds departure times rounded to 1, 5, 10, 15,
+30 (and 60) minutes, trip durations to 1, 5 and 15 minutes, and distances to
+tenth, half and whole miles; after de-heaping, 2% of distances are whole
+miles (60% as reported) and 17% of durations multiples of 5 minutes (83%).
+
 ## Latest results
 
 NTS 2024 (December 2026). Each architecture is the best config from its

@@ -99,7 +99,13 @@ class ARTransformerNet(Sampler):
             torch.ones(self.max_length, self.max_length, dtype=torch.bool).triu(1),
             persistent=False,
         )
-        self.heads = StepHeads(plan_spec, d, cfg.temperature)
+        self.heads = StepHeads(plan_spec, d, cfg.temperature, cfg.heads)
+        self.label_skip: nn.Module | None = None
+        if cfg.label_skip:
+            skip = nn.Linear(d, d)
+            nn.init.zeros_(skip.weight)
+            nn.init.zeros_(skip.bias)
+            self.label_skip = nn.Sequential(nn.LayerNorm(d), skip)
 
     @staticmethod
     def _layer(kind: Any, cfg: ARConfig) -> Any:
@@ -133,16 +139,21 @@ class ARTransformerNet(Sampler):
         )
         mask = self.causal[:s, :s]
         if not self.prefix:
-            return self.decoder(
+            out = self.decoder(
                 self.dropout(x), memory, tgt_mask=mask, tgt_is_causal=True
             )
-        # labels attend to labels; steps to labels and earlier steps
-        m = memory.shape[1]
-        full = torch.zeros(m + s, m + s, dtype=torch.bool, device=x.device)
-        full[:m, m:] = True
-        full[m:, m:] = mask
-        out = self.decoder(self.dropout(torch.cat((memory, x), dim=1)), mask=full)
-        return out[:, m:]
+        else:
+            # labels attend to labels; steps to labels and earlier steps
+            m = memory.shape[1]
+            full = torch.zeros(m + s, m + s, dtype=torch.bool, device=x.device)
+            full[:m, m:] = True
+            full[m:, m:] = mask
+            out = self.decoder(self.dropout(torch.cat((memory, x), dim=1)), mask=full)[
+                :, m:
+            ]
+        if self.label_skip is not None:
+            out = out + self.label_skip(memory.mean(1)).unsqueeze(1)
+        return out
 
     def forward(self, labels: Tensor, plan: dict[str, Tensor]) -> dict[str, Tensor]:
         """Teacher-forced NLL of encoded plans, per field [N]."""

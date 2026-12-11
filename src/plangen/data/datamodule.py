@@ -17,17 +17,27 @@ from torch import Tensor
 
 from plangen import __version__
 from plangen.config import (
+    AugmentConfig,
     LabelEncoderConfig,
     LoaderConfig,
     PlanDataConfig,
     PlanEncoderConfig,
 )
+from plangen.data.augment import deheaped_copies
 from plangen.data.dataset import PlanDataset, PlanTensors, TensorBatches
 from plangen.data.loaders import load_data
 from plangen.data.split import Strata, make_strata, matched_sample, split_indices
 from plangen.encoding import PlanEncoder, TableEncoder
+from plangen.encoding.plan import EOS, piecewise_edges
 
 logger = logging.getLogger(__name__)
+# values per distance bin in `distance_quantiles`
+QUANTILES = 128
+# coarse duration bins ([step, until] minute pieces from 0) of `duration_quantiles`
+DURATION_SNAP_BINS = {
+    "act_duration": [[5, 60], [15, 240], [30, 1440]],
+    "trip_duration": [[5, 60], [10, 180], [30, 1440]],
+}
 
 # bump when the encoded data or the cache layout changes
 CACHE_VERSION = 6
@@ -105,6 +115,7 @@ class PlanDataModule(DataModule):
         eval_size: int | None = None,
         cache_dir: Path | None = None,
         people: PlanDataConfig | None = None,
+        augment: AugmentConfig | None = None,
     ) -> None:
         """Load and encode plans and attributes (eagerly, so the model can be
         sized from the data), then split for training/validation.
@@ -129,6 +140,8 @@ class PlanDataModule(DataModule):
                 sample size, so compare only equal-sized samples: give
                 validation and test the same split size, and generate one plan
                 per person.
+            augment (AugmentConfig): Training augmentation of plans (e.g.
+                de-heaped copies, built after loading: not cached).
             cache_dir (Path, optional): Cache the encoded data here, keyed by the
                 input files (path, size, mtime) and every setting that changes
                 it, so later runs (e.g. sweep trials) skip loading and encoding.
@@ -167,6 +180,9 @@ class PlanDataModule(DataModule):
             label_augment=self.label_encoder.augmentation(),
         )
         super().__init__(dataset, loader, strata)
+        augment = augment or AugmentConfig()
+        if augment.deheap_copies > 0:
+            self.dataset.alternatives = self._deheaped(augment)
         self.eval_attributes = tables["eval_attributes"]
         self.eval_plans = tables["eval_plans"]
         self.reference_attributes = tables["reference_attributes"]
@@ -264,9 +280,87 @@ class PlanDataModule(DataModule):
             ].reset_index(drop=True)
         return tensors, tables, strata
 
+    def _deheaped(self, augment: AugmentConfig) -> dict[str, Tensor]:
+        """De-heaped copies of the training plans' fields [N, copies, L], other
+        rows (never augmented) keeping their own values."""
+        plan = self.dataset.plan
+        rows = self.train_indices.cpu()
+        copies = deheaped_copies(
+            self.plan_encoder, plan, rows, augment.deheap_copies, augment.seed
+        )
+        out = {}
+        for name, values in copies.items():
+            full = plan[name].cpu().float().unsqueeze(1)
+            full = full.repeat(1, augment.deheap_copies, 1)
+            full[rows] = values.float()
+            out[name] = full
+        return out
+
     @property
     def plan_spec(self) -> dict[str, Any]:
-        return self.plan_encoder.model_spec
+        """The plan encoder's model spec, plus `distance_quantiles`: for each
+        distance bin, QUANTILES values of the training people's distances in
+        it (empirical within-bin sampling, which keeps reported heaping such
+        as half-mile multiples)."""
+        return self.plan_encoder.model_spec | {
+            "distance_quantiles": self.distance_quantiles(),
+            "duration_quantiles": self.duration_quantiles(),
+        }
+
+    def duration_quantiles(self) -> dict[str, dict[str, list]]:
+        """For activity and trip durations: coarse bin `edges` (minutes) and,
+        per bin, QUANTILES values of the training people's durations in it
+        (empirical sampling within coarse bins keeps reported heaping, e.g. on
+        5 minutes, for models whose durations are smooth)."""
+        plan = self.dataset.plan
+        rows = self.train_indices.to(plan["mode"].device)
+        trips = ((plan["mode"][rows] != EOS) & (plan["mask"][rows] > 0)).cpu().numpy()
+        day = self.plan_encoder.day
+        out = {}
+        for name, pieces in DURATION_SNAP_BINS.items():
+            edges = np.asarray(piecewise_edges(pieces, 0, day), dtype=float)
+            values = plan[name][rows].cpu().numpy()[trips]
+            bins = np.clip(
+                np.searchsorted(edges, values, side="right") - 1, 0, len(edges) - 2
+            )
+            u = (np.arange(QUANTILES) + 0.5) / QUANTILES
+            table = []
+            for k in range(len(edges) - 1):
+                inside = np.sort(values[bins == k])
+                if len(inside):
+                    table.append(inside[(u * len(inside)).astype(int)].tolist())
+                else:  # uniform within the bin
+                    table.append((edges[k] + u * (edges[k + 1] - edges[k])).tolist())
+            out[name] = {"edges": edges.tolist(), "values": table}
+        return out
+
+    def distance_quantiles(self) -> list[list[float]]:
+        edges = np.asarray(self.plan_encoder.edges["distance"])
+        plan = self.dataset.plan
+        rows = self.train_indices.to(plan["distance"].device)
+        distance = plan["distance"][rows].cpu().numpy().ravel()
+        trips = ((plan["mode"][rows] != EOS) & (plan["mask"][rows] > 0)).cpu().numpy()
+        distance = distance[trips.ravel()]
+        bins = np.clip(
+            np.searchsorted(edges, distance, side="right") - 1, 0, len(edges) - 2
+        )
+        u = (np.arange(QUANTILES) + 0.5) / QUANTILES
+        out = []
+        for k in range(len(edges) - 1):
+            values = np.sort(
+                distance[
+                    (bins == k) & (distance >= edges[k]) & (distance < edges[k + 1])
+                ]
+            )
+            if len(values):
+                out.append(values[(u * len(values)).astype(int)].tolist())
+            else:  # log-uniform within the bin
+                out.append(
+                    np.exp(
+                        np.log(edges[k]) + u * np.log(edges[k + 1] / edges[k])
+                    ).tolist()
+                )
+        return out
 
     @property
     def label_specs(self) -> list[dict[str, Any]]:
