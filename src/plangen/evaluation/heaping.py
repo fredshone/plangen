@@ -19,12 +19,9 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
 import numpy as np
-
-if TYPE_CHECKING:
-    import pandas as pd
+import pandas as pd
 
 # a value is on a grid when within this share of the grid's unit of a multiple
 TOLERANCE = 1e-3
@@ -315,7 +312,9 @@ def deheap_plans(
     together on the corner-to-corner diagonal of its rounding rectangle
     (one uniform draw for both: both pushed up or both down, so speeds stay
     close to the reported one), clipped to the mode's plausible speeds (see
-    `trip_rectangles`). Times stay whole minutes, trips last at least a
+    `trip_rectangles`); a person's trips between the same two places that
+    report the same distance share their draw, so out-and-back trips stay
+    alike. Times stay whole minutes, trips last at least a
     minute, and each plan is walked forward so a trip never departs before
     the previous one arrives and the last arrives by `day`: activity
     durations follow consistently. A trip whose duration changes in that
@@ -333,7 +332,7 @@ def deheap_plans(
         plans.loc[rows, "mode"].to_numpy()[known],
         heaping,
     )
-    u = rng.random(int(known.sum()))
+    u = _shared_draws(plans, rows, rng)[known]
     drawn = reported.copy()
     drawn[known] = t_lo + u * (t_hi - t_lo)
     distance[known] = d_lo + u * (d_hi - d_lo)
@@ -364,6 +363,32 @@ def deheap_plans(
     starts[rows + 1] = arrive.astype(np.int64)
     plans["start"] = starts
     return plans
+
+
+def _shared_draws(
+    plans: pd.DataFrame, rows: np.ndarray, rng: np.random.Generator
+) -> np.ndarray:
+    """A uniform draw per trip (`rows` of pid- and seq-sorted `plans`), shared
+    by a person's trips between the same two places (see `facilities`, either
+    direction) that report the same distance: an out-and-back pair stays the
+    same distance both ways (independent draws would break tours, see
+    `inconsistent_tours`)."""
+    from plangen.evaluation import facilities
+
+    facility = facilities(plans).astype(str)
+    origin, destination = facility[rows], facility[rows + 1]
+    pair = np.where(
+        origin < destination, origin + "|" + destination, destination + "|" + origin
+    )
+    key = pd.DataFrame(
+        {
+            "pid": plans["pid"].to_numpy()[rows],
+            "pair": pair,
+            "distance": plans["distance"].to_numpy(float)[rows].round(6),
+        }
+    )
+    group = key.groupby(["pid", "pair", "distance"], dropna=False, sort=False).ngroup()
+    return rng.random(int(group.max()) + 1)[group.to_numpy()]
 
 
 def _width(x: np.ndarray, heaping: Heaping | None) -> np.ndarray:

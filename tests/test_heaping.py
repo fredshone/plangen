@@ -119,7 +119,7 @@ def _trip_plans(n: int = 400, seed: int = 0) -> pd.DataFrame:
             (pid, 1, "work", 480 + int(duration), 1440, None, np.nan, np.nan),
         ]
     cols = ["pid", "seq", "act", "start", "end", "mode", "trip_duration", "distance"]
-    return pd.DataFrame(rows, columns=cols)
+    return pd.DataFrame(rows, columns=cols).assign(zone="unknown")
 
 
 def test_deheap_plans_keeps_speeds_plausible():
@@ -133,6 +133,32 @@ def test_deheap_plans_keeps_speeds_plausible():
     # distances leave their rounded values
     on_mile = np.isclose(trips["distance"] / 1.6, np.round(trips["distance"] / 1.6))
     assert on_mile.mean() < 0.05
+
+
+def test_out_and_back_trips_stay_alike():
+    rng = np.random.default_rng(0)
+    rows = []
+    for pid in range(300):
+        # mostly whole miles, some tenths; car speeds ~30 km/h
+        tenths = int(rng.integers(1, 100))
+        distance = 0.16 * (tenths if pid % 3 == 0 else max(round(tenths / 10), 1) * 10)
+        out = float(max(round(distance * 2), 1))
+        back = out + float(rng.integers(0, 3))
+        rows += [
+            (pid, 0, "home", 0, 480, "car", out, distance),
+            (pid, 1, "shop", 480 + int(out), 900, "car", back, distance),
+            (pid, 2, "home", 900 + int(back), 1440, None, np.nan, np.nan),
+        ]
+    cols = ["pid", "seq", "act", "start", "end", "mode", "trip_duration", "distance"]
+    plans = pd.DataFrame(rows, columns=cols).assign(zone="unknown")
+    out = deheap_plans(plans, fit_plan_heaping(plans), np.random.default_rng(0))
+    legs = out[out["mode"].notna()].groupby("pid")["distance"]
+    # alike (the clipping to plausible speeds uses each leg's own duration)
+    ratio = np.abs(legs.first() / legs.last() - 1)
+    assert ratio.median() < 0.01
+    assert not np.isclose(legs.first() / 1.6, np.round(legs.first() / 1.6)).all()
+    # tours still close (the evaluation's tolerance)
+    assert correctness(out)["spatial"].mean() < 0.01
 
 
 def test_trip_rectangles_clip_corners():

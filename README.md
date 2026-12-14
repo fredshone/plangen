@@ -155,6 +155,23 @@ scores; RHDM copies the plans of matched training people.
   (every car trip is counted as driven), so models can score below the real
   rate.
 
+### With survey rounding undone
+
+The NTS AR transformer now trains on de-heaped plans and is scored against
+de-heaped real plans (see Heaping; `configs/nts_ar.yaml`). Test, sliced
+(×1000, mean of 3 sampling seeds and 2 training seeds; both sides de-heaped):
+
+| | population | sliced | trip durations | distances | speeds | spatial |
+|---|---|---|---|---|---|---|
+| real floor | 10.9 | 20.3 | 63 | 67 | 61 | 3.1% |
+| AR transformer, trained on reported plans | 21.0 | 28.0 | 109 | 90 | 94 | 4.0% |
+| AR transformer, trained on de-heaped plans | **13.5** | **21.9** | 65 | 65 | 71 | 3.5% |
+
+Most of the earlier gap in continuous detail was the models reproducing
+survey rounding (whole miles, 5- and 15-minute durations). Trained on
+de-heaped plans, trip durations and distances score as real data does, and
+speeds come close.
+
 ## Install
 
 plangen uses [uv](https://docs.astral.sh/uv/). The torch build is chosen by a
