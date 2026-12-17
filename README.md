@@ -157,20 +157,29 @@ scores; RHDM copies the plans of matched training people.
 
 ### With survey rounding undone
 
-The NTS AR transformer now trains on de-heaped plans and is scored against
-de-heaped real plans (see Heaping; `configs/nts_ar.yaml`). Test, sliced
-(×1000, mean of 3 sampling seeds and 2 training seeds; both sides de-heaped):
+Every architecture retrained on de-heaped plans (see Heaping; now the
+default in `configs/nts_*.yaml`) and scored against de-heaped test plans;
+RHDM's copied plans and the floor's are de-heaped the same way. Sliced and
+population scores ×1000, mean of 3 sampling seeds (AR transformer, prefix:
+also 2 training seeds); spatial and vehicle are the share of people breaking
+the rule.
 
-| | population | sliced | trip durations | distances | speeds | spatial |
-|---|---|---|---|---|---|---|
-| real floor | 10.9 | 20.3 | 63 | 67 | 61 | 3.1% |
-| AR transformer, trained on reported plans | 21.0 | 28.0 | 109 | 90 | 94 | 4.0% |
-| AR transformer, trained on de-heaped plans | **13.5** | **21.9** | 65 | 65 | 71 | 3.5% |
+| | population | sliced | sliced − floor | trip durations | distances | speeds | spatial | vehicle |
+|---|---|---|---|---|---|---|---|---|
+| real floor | 10.9 | 20.3 | 0 | 63 | 67 | 61 | 3.1% | 2.2% |
+| RHDM | 10.6 | 20.5 | +0.2 | 69 | 65 | 57 | 3.2% | 2.1% |
+| AR transformer, prefix | **13.5** | **21.9** | **+1.6** | 65 | 65 | 71 | 3.5% | 1.8% |
+| AR transformer, cross-attention | 14.1 | 22.0 | +1.7 | 66 | 70 | 74 | 3.2% | 1.8% |
+| AR RNN | 14.7 | 23.6 | +3.3 | 68 | 74 | 75 | 4.0% | 1.5% |
+| CVAE | 17.7 | 26.9 | +6.6 | 67 | 73 | 77 | 7.3% | 2.7% |
 
-Most of the earlier gap in continuous detail was the models reproducing
-survey rounding (whole miles, 5- and 15-minute durations). Trained on
-de-heaped plans, trip durations and distances score as real data does, and
-speeds come close.
+- Most of the earlier gap in continuous detail was the models reproducing
+  survey rounding (whole miles, 5- and 15-minute durations): with it undone,
+  the AR transformers' trip durations and distances score as real data does.
+- The two AR transformers tie on test; on validation, where models are
+  selected, the prefix one is ahead (21.9 against 23.4; floor 21.6).
+- What is left is mostly activity durations and speeds; the CVAE also
+  breaks tours more than twice as often as real plans.
 
 ## Install
 
