@@ -34,7 +34,9 @@ shifted by one standard deviation scores 1):
 
 Per-type domains average over types, weighted by the target's counts. An EMD
 type's scale is the target's standard deviation for that type, or over all
-types where that is 0; a type the synthetic plans never have scores 1.
+types where that is 0 or the type has fewer than MIN_TYPE_VALUES target values
+(a handful of values can have an arbitrarily small spread, e.g. a rare mode in
+a small slice); a type the synthetic plans never have scores 1.
 """
 
 import logging
@@ -67,6 +69,8 @@ DOMAINS = (
     "vehicle",
 )
 CORRECTNESS = ("not_home_based", "consecutive", "spatial", "invalid", "vehicle")
+# EMD types with fewer target values are scaled by the pooled std
+MIN_TYPE_VALUES = 10
 # continuous values below these are pooled at them before taking logs
 MIN_DISTANCE = 0.1  # km
 MIN_SPEED = 0.5  # km/h
@@ -203,9 +207,10 @@ def by_type(
     values: Callable[[pd.DataFrame], pd.Series | np.ndarray],
 ) -> float:
     """Target-weighted mean over types (values of `column`) of the EMD of
-    `values(rows)` (missing values dropped), in standard deviations of the target's values for the type
-    (or over all types, where a type's are all equal). A type the synthetic
-    plans lack scores 1."""
+    `values(rows)` (missing values dropped), in standard deviations of the
+    target's values for the type (or over all types, where a type's are all
+    equal or fewer than MIN_TYPE_VALUES). A type the synthetic plans lack
+    scores 1."""
 
     def known(rows: pd.DataFrame) -> np.ndarray:
         x = np.asarray(values(rows), dtype=float)
@@ -217,7 +222,8 @@ def by_type(
         t, s = known(rows), known(synthetic[synthetic[column] == kind])
         if not len(t):
             continue
-        scale = float(np.std(t)) or pooled
+        own = float(np.std(t)) if len(t) >= MIN_TYPE_VALUES else 0.0
+        scale = own or pooled
         if not len(s):
             score = 1.0
         elif scale == 0:  # every target value equal: any difference is total

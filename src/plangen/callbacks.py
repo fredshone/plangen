@@ -5,12 +5,14 @@ import time
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 import torch
 from lightning.pytorch import Callback, LightningModule, Trainer
 
 from plangen.data.datamodule import PlanDataModule
-from plangen.evaluation import compare, score
+from plangen.evaluation import CORRECTNESS, compare, score
+from plangen.evaluation.heaping import deheap_plans, fit_plan_heaping
 from plangen.models.base import PlanModel
 from plangen.sample import generate
 
@@ -30,6 +32,7 @@ class EvalCallback(Callback):
         min_delta: float = 0.0,
         smoothing: float = 0.0,
         split_train: bool = False,
+        deheap: bool = False,
     ) -> None:
         """Evaluate generated plans against the datamodule's fixed validation
         subset with `plangen.evaluation.compare`, and log `eval/<domain>`
@@ -75,6 +78,12 @@ class EvalCallback(Callback):
                 validation people this scores are not the test people, so the
                 final evaluation (on `test_plans`) stays unbiased.
             min_delta (float): The smallest decrease that counts as improving.
+            deheap (bool): Score against de-heaped observed plans (survey
+                rounding undone, see `plangen.evaluation.heaping`, fitted on
+                the validation people; one fixed draw), so a model is not
+                rewarded for reproducing reporting artefacts. The baseline
+                de-heaps its reference plans too (its correctness rates are
+                those of the plans as reported).
             smoothing (float): Select the best checkpoint and stop early on an
                 exponential moving average of `eval/score` (logged as
                 `eval/score_smooth`), with this weight on the previous average:
@@ -87,6 +96,8 @@ class EvalCallback(Callback):
         self.objective = objective
         self.split_on = split_on
         self.split_train = split_train
+        self.deheap = deheap
+        self._deheaped: tuple[pd.DataFrame, pd.DataFrame] | None = None
         self.seed = seed
         self.batch_size = batch_size
         self.save_best = save_best
@@ -123,6 +134,14 @@ class EvalCallback(Callback):
         self.evaluate(trainer, pl_module)
 
     def evaluate(self, trainer: Trainer, pl_module: LightningModule) -> None:
+        """Evaluate (with the averaged weights, when the model keeps them)."""
+        if isinstance(pl_module, PlanModel):
+            with pl_module.averaged():
+                self._evaluate(trainer, pl_module)
+        else:
+            self._evaluate(trainer, pl_module)
+
+    def _evaluate(self, trainer: Trainer, pl_module: LightningModule) -> None:
         datamodule = trainer.datamodule  # type: ignore[attr-defined]
         if not trainer.is_global_zero or trainer.global_step == self._last_step:
             return
@@ -145,8 +164,9 @@ class EvalCallback(Callback):
                 generator=torch.Generator().manual_seed(seed),
             )
 
-        held_out = (datamodule.eval_plans, datamodule.eval_attributes)
-        reference = (datamodule.reference_plans, datamodule.reference_attributes)
+        eval_plans, reference_plans = self._targets(datamodule)
+        held_out = (eval_plans, datamodule.eval_attributes)
+        reference = (reference_plans, datamodule.reference_attributes)
         try:
             synthetic = sample(held_out[1], self.seed)
         except NotImplementedError:  # the template model does not sample
@@ -170,6 +190,29 @@ class EvalCallback(Callback):
                 if not reference[1].empty
                 else {}
             )
+            if self.deheap and self.baseline:
+                # correctness of the reference plans as reported (de-heaping
+                # each trip separately breaks e.g. equal out-and-back distances)
+                reported = self._score(
+                    held_out,
+                    (datamodule.reference_plans, reference[1]),
+                    "baseline",
+                    sliced,
+                )
+                rules = [k for k in reported if k.split("/")[-1] in CORRECTNESS]
+                self.baseline |= {k: reported[k] for k in rules}
+                for prefix in {k.split("/")[0] for k in rules}:
+                    self.baseline[f"{prefix}/score"] = score(
+                        pd.Series(
+                            {
+                                k.split("/")[1]: v
+                                for k, v in self.baseline.items()
+                                if k.startswith(f"{prefix}/")
+                                and not k.endswith("/score")
+                            }
+                        ),
+                        self.objective,
+                    )
             logger.info(f"observed baseline: {self.baseline}")
         improved = self.track(metrics[self.objective_key])
         assert self.smooth is not None
@@ -200,6 +243,20 @@ class EvalCallback(Callback):
                 f"(best {self.best_score:.4f})"
             )
             trainer.should_stop = True
+
+    def _targets(self, datamodule: PlanDataModule) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """The validation and reference plans scored against: as observed, or
+        de-heaped once (fitted on the validation people)."""
+        if not self.deheap:
+            return datamodule.eval_plans, datamodule.reference_plans
+        if self._deheaped is None:
+            heaping = fit_plan_heaping(datamodule.eval_plans)
+            rng = np.random.default_rng(self.seed)
+            self._deheaped = (
+                deheap_plans(datamodule.eval_plans, heaping, rng),
+                deheap_plans(datamodule.reference_plans, heaping, rng),
+            )
+        return self._deheaped
 
     def track(self, score: float) -> bool:
         """Update the smoothed score, the best and the evaluations waited

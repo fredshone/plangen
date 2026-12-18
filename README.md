@@ -63,6 +63,66 @@ between them (mode, duration and distance).
 
 Still to do: plan augmentation (`plangen.data.augment`).
 
+## Heaping (survey rounding)
+
+Survey respondents round what they report, so observed values pile up on
+round numbers ("heaping"): NTS distances are recorded in tenths of a mile but
+most are whole or half miles, and departure times and trip durations pile up
+on 5 and 15 minutes. These piles are reporting artefacts, not travel
+behaviour, so a model should not have to reproduce them.
+`plangen.evaluation.heaping` learns each survey's rounding levels from the
+values alone (nothing is specific to NTS) and can undo it ("de-heap"):
+
+1. **Base unit**: the largest unit, among the common gaps between distinct
+   values, that at least 97% of the values are multiples of (the recording
+   precision: 1 minute, or 0.16 km, a tenth of a mile at 1.6 km/mile).
+   Values with no base unit (e.g. GPS-measured distances) have no heaping.
+2. **Candidate levels**: multiples L of the unit whose grid holds clearly
+   more values than chance. If values were rounded only at a finer level P
+   (the coarsest level found so far dividing L), a share P / L of the values on
+   P's grid would also be on L's; a candidate needs 1.15 times that, and at
+   least 5 grid points across the central 98% of the values.
+3. **Local check**: the screen also passes grids that merely contain other
+   levels' heaps (e.g. 0.2 when values pile up on whole numbers) or a few
+   popular values (e.g. 8:30 departures on a 170-minute grid). So each level's
+   grid points (leaving out those explained by another level) are compared
+   with the nearest points either side on its parent's grid: together they
+   must hold 1.15 times as many values, and more of them must stand above
+   their neighbours than chance allows (sign test, p <= 0.02). The weakest
+   failing level is dropped and the rest checked again.
+4. **De-heaping** a value: spread it uniformly over +- half the coarsest level
+   whose grid it is on (a reported 15 minutes becomes 7.5-22.5; 17 minutes,
+   on no level but the unit, becomes 16.5-17.5).
+
+Plans are de-heaped as a whole (`deheap_plans`):
+
+- each trip's **departure time** is spread as above;
+- its **distance and duration** are drawn together on the corner-to-corner
+  diagonal of their rounding rectangle (one uniform draw for both, so both are
+  pushed up or both down, and the speed stays close to the reported one);
+- the rectangle is first clipped to the mode's plausible speeds: the 1st to
+  99th percentiles of its reported speeds (all trips' for modes with fewer
+  than 50). Speeds along the diagonal run monotonically between its corners,
+  so it is enough to clip those. If the bottom-left corner is too fast, the
+  minimum duration is raised to min distance / max speed; if too slow, the
+  minimum distance is raised to min duration * min speed. If the top-right
+  corner is too fast, the maximum distance is lowered to max duration * max
+  speed; if too slow, the maximum duration is lowered to max distance / min
+  speed. A trip whose reported speed is itself implausible first has its
+  distance moved to the nearest plausible one at its maximum duration;
+- the plan is then walked forward (whole minutes, trips of at least a
+  minute, no trip departing before the previous one arrives), so activity
+  durations follow and the day still lasts 24 hours. A trip whose duration
+  changes in that walk keeps its drawn speed.
+
+In a simulation with known true trips, this recovers distances and durations
+about as well as spreading them independently, while leaving speeds as close
+to the truth as the reported ones (spreading independently makes them far
+more variable). On NTS 2024 it finds departure times rounded to 1, 5, 10, 15,
+30 (and 60) minutes, trip durations to 1, 5 and 15 minutes, and distances to
+tenth, half and whole miles; after de-heaping, 2% of distances are whole
+miles (60% as reported) and 17% of durations multiples of 5 minutes (83%).
+
 ## Latest results
 
 NTS 2024 (December 2026). Each architecture is the best config from its
@@ -94,6 +154,32 @@ scores; RHDM copies the plans of matched training people.
 - About 2% of real people break the vehicle rule, mostly car passengers
   (every car trip is counted as driven), so models can score below the real
   rate.
+
+### With survey rounding undone
+
+Every architecture retrained on de-heaped plans (see Heaping; now the
+default in `configs/nts_*.yaml`) and scored against de-heaped test plans;
+RHDM's copied plans and the floor's are de-heaped the same way. Sliced and
+population scores ×1000, mean of 3 sampling seeds (AR transformer, prefix:
+also 2 training seeds); spatial and vehicle are the share of people breaking
+the rule.
+
+| | population | sliced | sliced − floor | trip durations | distances | speeds | spatial | vehicle |
+|---|---|---|---|---|---|---|---|---|
+| real floor | 10.9 | 20.3 | 0 | 63 | 67 | 61 | 3.1% | 2.2% |
+| RHDM | 10.6 | 20.5 | +0.2 | 69 | 65 | 57 | 3.2% | 2.1% |
+| AR transformer, prefix | **13.5** | **21.9** | **+1.6** | 65 | 65 | 71 | 3.5% | 1.8% |
+| AR transformer, cross-attention | 14.1 | 22.0 | +1.7 | 66 | 70 | 74 | 3.2% | 1.8% |
+| AR RNN | 14.7 | 23.6 | +3.3 | 68 | 74 | 75 | 4.0% | 1.5% |
+| CVAE | 17.7 | 26.9 | +6.6 | 67 | 73 | 77 | 7.3% | 2.7% |
+
+- Most of the earlier gap in continuous detail was the models reproducing
+  survey rounding (whole miles, 5- and 15-minute durations): with it undone,
+  the AR transformers' trip durations and distances score as real data does.
+- The two AR transformers tie on test; on validation, where models are
+  selected, the prefix one is ahead (21.9 against 23.4; floor 21.6).
+- What is left is mostly activity durations and speeds; the CVAE also
+  breaks tours more than twice as often as real plans.
 
 ## Install
 

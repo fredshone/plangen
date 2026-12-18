@@ -25,6 +25,9 @@ eval:
   # (data.loader.test_split) are kept for the final evaluation only
   smoothing: 0.7
   patience: 10
+  # score against observed plans with survey rounding undone (see the
+  # README's Heaping section): models are not rewarded for reproducing it
+  deheap: true
 
 # conditional VAE: conditional prior p(z | labels), transformer posterior
 # q(z | plan, labels), LSTM decoder fed z and the labels at every step, with
@@ -82,7 +85,13 @@ data:
     distance_bins: 64
     min_distance: 0.1
     max_distance: 1000
-    time_sampling: edge
+    # uniform: generated durations spread within their bins (edge would
+    # round them again)
+    time_sampling: uniform
+  # train on de-heaped copies of each plan (survey rounding undone, fitted on
+  # the training people; one copy drawn per person per batch)
+  augment:
+    deheap_copies: 8
   loader:
     train_batch_size: 512
     val_batch_size: 8192

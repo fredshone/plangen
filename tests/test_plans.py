@@ -40,6 +40,7 @@ from plangen.evaluation import (
 from plangen.models.ar_rnn.module import ARRNN
 from plangen.models.ar_transformer.module import ARTransformer
 from plangen.models.cvae.module import CVAE
+from plangen.models.masked_diffusion.module import MaskedDiffusion
 from plangen.predictor import Predictor
 from plangen.sample import generate
 
@@ -219,6 +220,10 @@ TINY: dict[str, tuple[type, dict[str, Any]]] = {
             "decoder_layers": 1,
             "input_dropout": 0.2,
         },
+    ),
+    "masked_diffusion": (
+        MaskedDiffusion,
+        {**TRANSFORMER, "sampling_steps": 8},
     ),
 }
 
@@ -636,6 +641,7 @@ def test_by_type_scales_by_target_spread() -> None:
         "ar_transformer.module.ARTransformer",
         "ar_rnn.module.ARRNN",
         "cvae.module.CVAE",
+        "masked_diffusion.module.MaskedDiffusion",
     ],
 )
 def test_train_sample_export(

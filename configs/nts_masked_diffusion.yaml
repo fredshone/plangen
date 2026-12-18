@@ -1,0 +1,109 @@
+# plangen train --config configs/nts_masked_diffusion.yaml
+# Masked discrete diffusion (plangen.models.masked_diffusion) on NTS 2024
+# plans, E1 encoding (see plangen.encoding.plan).
+seed_everything: 12345
+
+trainer:
+  max_steps: 50000
+  gradient_clip_val: 100
+  # the whole plan is one bidirectional sequence: bfloat16 halves the step
+  # time (sampling uses it on GPU regardless)
+  precision: bf16-mixed
+
+checkpoint:
+  every_n_train_steps: 1000
+  save_last: true
+
+eval:
+  # scored within each category of the labels too (the objective: it rewards
+  # using them, so it ranks models that ignore attributes fairly), at ~8 s
+  # extra per evaluation on CPU; every 1000 steps with generous patience and
+  # smoothing, as the model's score swings between checkpoints (and the
+  # cosine LR decay over max_steps settles it late in training)
+  every_n_steps: 1000
+  objective: mean
+  split_on: [age, sex, employment, employed_type, hh_income, hh_size, hh_children, vehicles, has_licence, hh_zone, day]
+  save_best: true
+  # early stopping on the smoothed validation score; the test people
+  # (data.loader.test_split) are kept for the final evaluation only
+  smoothing: 0.7
+  patience: 10
+  # score against observed plans with survey rounding undone (see the
+  # README's Heaping section): models are not rewarded for reproducing it
+  deheap: true
+
+# masked (absorbing-state) discrete diffusion over the whole plan as one
+# token sequence (after DiaryBridge, arXiv:2610.17109): a bidirectional
+# transformer over the label tokens and the plan's tokens (a length token,
+# then act, zone, mode, departure time, distance and trip duration per step);
+# sampled count-first (length, then the rest unmasked over sampling_steps)
+model:
+  class_path: plangen.models.masked_diffusion.module.MaskedDiffusion
+  init_args:
+    model:
+      d_model: 256
+      n_layers: 4
+      n_heads: 8
+      ff_mult: 4
+      dropout: 0.1
+      departure_bin: 5
+      sampling_steps: 64
+      time_constraints: true
+      temperature: 1.0
+    loss:
+      length: 1.0
+      act: 1.0
+      zone: 1.0
+      mode: 1.0
+      act_duration: 1.0  # the departure time tokens
+      distance: 1.0
+      trip_duration: 1.0
+    optim:
+      lr: 0.0005
+      weight_decay: 0.01
+      scheduler: cosine
+      warmup_steps: 1000
+      min_lr_ratio: 0.01
+
+data:
+  # a trip table (converted on loading) or a plan table (see load_plans)
+  plans_path: ~/Projects/foundata/output/nts/trips.parquet
+  attributes_path: ~/Projects/foundata/output/nts/binned_attributes.parquet
+  people:
+    filters: {year: [2024]}
+    stay_home: true  # people with no trips stay home all day (~41% in 2024)
+    home_zone: hh_zone
+  labels:
+    labels: [
+      age, sex, employment, employed_type, occupation, hh_income, hh_size,
+      hh_children, vehicles, has_licence, hh_zone, day,
+    ]
+    joint_weighting: tempered
+  plans:
+    max_length: 24  # 2024 max is 19 activities
+    day: 1440
+    act_bins: [[1, 30], [5, 1440]]
+    trip_bins: [[1, 60], [5, 180], [15, 720]]
+    distance_bins: 64
+    min_distance: 0.1
+    max_distance: 1000
+    # uniform: generated durations spread within their bins (edge would
+    # round them again)
+    time_sampling: uniform
+  # train on de-heaped copies of each plan (survey rounding undone, fitted on
+  # the training people; one copy drawn per person per batch)
+  augment:
+    deheap_copies: 8
+  loader:
+    train_batch_size: 512
+    val_batch_size: 8192
+    sampling: weighted
+    # evaluation distances depend on sample size: validation, test and their
+    # matched training references are all the same size (every person of each)
+    val_split: 0.1
+    test_split: 0.1
+    warn_stratum_fraction: 0.25
+    strata: []
+    on_device: true
+  eval_size: null
+  cache_dir: ~/.cache/plangen

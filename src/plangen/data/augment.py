@@ -1,11 +1,55 @@
-"""Training augmentations of encoded batches.
-
-TODO: plan augmentations (e.g. jittering activity and trip durations while
-keeping the day at 24 hours) belong here, applied to the encoded plan tensors.
+"""Training augmentations: of encoded labels (`LabelDropout`) and of plans
+(`deheaped_copies`: survey rounding undone, see `plangen.evaluation.heaping`).
 """
 
+import logging
+import time
+
+import numpy as np
 import torch
 from torch import Tensor
+
+from plangen.encoding.plan import PlanEncoder
+from plangen.evaluation.heaping import deheap_plans, fit_plan_heaping
+
+logger = logging.getLogger(__name__)
+# plan fields that de-heaping changes
+DEHEAPED = ("act_duration", "trip_duration", "distance")
+
+
+def deheaped_copies(
+    encoder: PlanEncoder,
+    plan: dict[str, Tensor],
+    rows: Tensor,
+    copies: int,
+    seed: int = 0,
+) -> dict[str, Tensor]:
+    """`copies` de-heaped versions of the encoded plans `rows` (training people,
+    who the rounding is fitted on): the fields in DEHEAPED [len(rows), copies,
+    L], for `PlanDataset.alternatives`."""
+    started = time.perf_counter()
+    rows = rows.cpu()
+    subset = {k: v[rows].cpu() for k, v in plan.items()}
+    plans = encoder.decode(subset)
+    heaping = fit_plan_heaping(plans, day=encoder.day)
+    logger.info(
+        "Heaping fitted on training plans: times %s, trip durations %s",
+        heaping.time.levels if heaping.time else None,
+        heaping.duration.levels if heaping.duration else None,
+    )
+    rng = np.random.default_rng(seed)
+    out: dict[str, list[Tensor]] = {name: [] for name in DEHEAPED}
+    for _ in range(copies):
+        tensors, _ = encoder.encode(deheap_plans(plans, heaping, rng, day=encoder.day))
+        if not torch.equal(tensors["mode"], subset["mode"].to(tensors["mode"].dtype)):
+            raise RuntimeError("de-heaping changed plans' trips")
+        for name in DEHEAPED:
+            out[name].append(tensors[name])
+    logger.info(
+        f"{copies} de-heaped copies of {len(rows):,} training plans "
+        f"({time.perf_counter() - started:.0f}s)"
+    )
+    return {name: torch.stack(values, 1) for name, values in out.items()}
 
 
 class LabelDropout:
