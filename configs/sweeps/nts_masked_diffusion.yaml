@@ -1,0 +1,47 @@
+# Masked discrete diffusion on NTS 2024: Bayesian search on eval/score (early-stopped runs, up to 20k steps).
+#   uv run --no-sync wandb sweep configs/sweeps/nts_masked_diffusion.yaml
+#   uv run --no-sync wandb agent --count N <sweep id>
+name: nts_masked_diffusion
+project: plangen
+method: bayes
+metric:
+  name: eval/best_score
+  goal: minimize
+command:
+  - uv
+  - run
+  - --no-sync
+  - plangen
+  - train
+  - --config
+  - configs/nts_masked_diffusion.yaml
+  - ${args}
+parameters:
+  trainer.max_steps:
+    value: 20000
+  trainer.enable_progress_bar:
+    value: false
+  trainer.logger.init_args.log_model:
+    value: false
+  eval.every_n_steps:
+    value: 1000
+  model.init_args.model.d_model:
+    values: [128, 192, 256, 384]
+  model.init_args.model.n_layers:
+    values: [4, 6, 8]
+  model.init_args.model.n_heads:
+    values: [4, 8]
+  model.init_args.model.dropout:
+    distribution: "uniform"
+    min: 0.0
+    max: 0.2
+  model.init_args.model.numeric_embedding:
+    values: ["linear", "periodic"]
+  model.init_args.model.departure_bin:
+    values: [5, 10]
+  model.init_args.optim.lr:
+    distribution: "log_uniform_values"
+    min: 0.0002
+    max: 0.002
+  data.loader.train_batch_size:
+    values: [256, 512, 1024]

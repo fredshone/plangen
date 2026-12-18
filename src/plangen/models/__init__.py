@@ -9,6 +9,7 @@ be loaded without the training stack. `template` is a stub to copy.
 from plangen.models.ar_rnn.network import ARRNNNet
 from plangen.models.ar_transformer.network import ARTransformerNet
 from plangen.models.cvae.network import PriorDecoder
+from plangen.models.masked_diffusion.network import MaskedDiffusionNet
 from plangen.models.sampler import Sampler
 from plangen.models.template.network import TemplateNet
 
@@ -17,4 +18,5 @@ SAMPLERS: dict[str, type[Sampler]] = {
     "ar_transformer": ARTransformerNet,
     "ar_rnn": ARRNNNet,
     "cvae": PriorDecoder,
+    "masked_diffusion": MaskedDiffusionNet,
 }

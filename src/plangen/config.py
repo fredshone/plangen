@@ -211,6 +211,49 @@ class CVAELossConfig(PlanLossConfig):
     free_bits: float = 0.0
 
 
+@dataclass
+class MaskedDiffusionConfig:
+    """Masked (absorbing-state) discrete diffusion over a fixed-length plan
+    encoding (`plangen.models.masked_diffusion`), after DiaryBridge
+    (Jutras-Dube et al., arXiv:2610.17109)."""
+
+    d_model: int = 128
+    n_layers: int = 4
+    n_heads: int = 4
+    ff_mult: int = 4
+    dropout: float = 0.1
+    numeric_embedding: Literal["linear", "mlp", "periodic"] = "linear"
+    numeric_hidden: int = 64
+    periodic_sigma: float = 1.0
+    # transformer positions: "field" (one per token, as in the paper: 1 + 6 *
+    # max_length of them) or "step" (one per step, summing its fields'
+    # embeddings, each field still masked and predicted on its own: ~6x
+    # shorter sequences)
+    tokens: Literal["field", "step"] = "step"
+    # departure time bins (minutes); the departure is drawn within its bin
+    # (uniformly with `time_sampling: uniform`, else its lower edge)
+    departure_bin: int = 5
+    # reverse (denoising) steps after the plan length is drawn; 0: their limit,
+    # one token per plan per step, in random order (as many network passes as
+    # the longest plan in a batch has tokens)
+    sampling_steps: int = 64
+    # sampling only: mask departure and trip duration bins that cannot fit
+    # between the times already unmasked (departures in order, trips ending
+    # before the next departure and the end of the day)
+    time_constraints: bool = True
+    temperature: float = 1.0
+
+
+@dataclass
+class MaskedDiffusionLossConfig(PlanLossConfig):
+    """NLL term weights (act_duration weights the departure time tokens) and
+    the plan length token's."""
+
+    length: float = 1.0
+    # smallest masking level t drawn (the loss weight is 1 / t)
+    min_t: float = 1e-3
+
+
 LABEL_TYPES = ("auto", "categorical", "ordinal", "continuous")
 LABEL_TYPE_ALIASES = {"numeric": "continuous", "category": "categorical"}
 LABEL_OPTIONS = ("type", "order", "unknown", "min", "max", "log", "dropout")
